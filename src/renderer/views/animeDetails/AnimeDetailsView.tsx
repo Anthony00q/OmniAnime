@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowDownUp,
   Download,
+  Loader2,
   Star,
   CheckSquare,
   Square,
@@ -116,6 +117,12 @@ export function AnimeDetailsView({ slug, onBack, onSelectAnime, isActive }: Anim
     busy: isAnilistRetrying,
     run: runAnilistRetry,
   } = useBusySpin(`${activeProviderId}\u0000${slug}`);
+  const {
+    ref: queueSpinnerRef,
+    busy: isQueueFeedbackBusy,
+    run: runQueueFeedback,
+  } = useBusySpin(`${activeProviderId}\u0000${slug}`);
+  const isAddingToQueue = addToQueue.isPending || isQueueFeedbackBusy;
   const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null);
   const [bannerFadeNode, setBannerFadeNode] = useState<HTMLDivElement | null>(null);
   const [heroNode, setHeroNode] = useState<HTMLDivElement | null>(null);
@@ -635,7 +642,7 @@ export function AnimeDetailsView({ slug, onBack, onSelectAnime, isActive }: Anim
   };
 
   const executeDownload = async (dirIndex: number) => {
-    if (addToQueue.isPending) return;
+    if (isAddingToQueue) return;
     if (!data) {
       toast.error('No hay datos del anime para descargar');
       return;
@@ -645,15 +652,19 @@ export function AnimeDetailsView({ slug, onBack, onSelectAnime, isActive }: Anim
       .filter((num) => selectableSet.has(num))
       .sort((a, b) => a - b);
     if (!eps.length || activeProviderId !== deferredProvider) return;
-    addToQueue.mutate({
-      slug: data.slug,
-      animeTitle: data.title,
-      episodes: eps,
-      preferredServer: 'Auto',
-      lang: selectedLang,
-      outputDirIndex: dirIndex,
-      provider: deferredProvider,
-    });
+    await runQueueFeedback(() =>
+      addToQueue
+        .mutateAsync({
+          slug: data.slug,
+          animeTitle: data.title,
+          episodes: eps,
+          preferredServer: 'Auto',
+          lang: selectedLang,
+          outputDirIndex: dirIndex,
+          provider: deferredProvider,
+        })
+        .catch(() => undefined),
+    );
   };
 
   if (!slug) {
@@ -1011,12 +1022,27 @@ export function AnimeDetailsView({ slug, onBack, onSelectAnime, isActive }: Anim
                   <button
                     type="button"
                     onClick={handleDownloadSelected}
-                    disabled={selected.size === 0 || addToQueue.isPending}
+                    disabled={selected.size === 0 || isAddingToQueue}
                     data-keep-focus
-                    className="flex min-h-11 w-40 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-primary px-3 text-xs font-semibold tabular-nums text-primary-foreground transition-colors hover:bg-[color-mix(in_srgb,var(--color-primary)_88%,black)] disabled:cursor-not-allowed disabled:bg-surface-elevated disabled:text-muted-foreground"
+                    className={`flex min-h-11 w-40 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 text-xs font-semibold tabular-nums transition-colors enabled:hover:bg-[color-mix(in_srgb,var(--color-primary)_88%,black)] ${
+                      isAddingToQueue
+                        ? 'cursor-default bg-primary text-primary-foreground'
+                        : 'bg-primary text-primary-foreground disabled:cursor-not-allowed disabled:bg-surface-elevated disabled:text-muted-foreground'
+                    }`}
                   >
-                    <Download className="w-3.5 h-3.5" />
-                    Descargar ({selected.size})
+                    <Loader2
+                      ref={queueSpinnerRef}
+                      aria-hidden="true"
+                      className={`size-3.5 shrink-0 ${isAddingToQueue ? '' : 'hidden'}`}
+                    />
+                    {isAddingToQueue ? (
+                      'Añadiendo…'
+                    ) : (
+                      <>
+                        <Download aria-hidden="true" className="size-3.5 shrink-0" />
+                        Descargar ({selected.size})
+                      </>
+                    )}
                   </button>
                 </div>
               </div>
