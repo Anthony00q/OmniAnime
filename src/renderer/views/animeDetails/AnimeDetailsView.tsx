@@ -1343,7 +1343,7 @@ export function AnimeDetailsView({ slug, onBack, onSelectAnime, isActive }: Anim
           aria-describedby={rangeError ? 'episode-range-error' : undefined}
         >
           <div className="flex-1">
-            <label className="text-xs font-semibold text-muted-foreground block mb-1">Desde</label>
+            <p className="cursor-default select-none text-xs font-semibold text-muted-foreground mb-1">Desde</p>
             <CustomNumberInput
               value={rangeFrom}
               maximumFractionDigits={20}
@@ -1356,7 +1356,7 @@ export function AnimeDetailsView({ slug, onBack, onSelectAnime, isActive }: Anim
           </div>
           <span className="text-muted-foreground mt-5">—</span>
           <div className="flex-1">
-            <label className="text-xs font-semibold text-muted-foreground block mb-1">Hasta</label>
+            <p className="cursor-default select-none text-xs font-semibold text-muted-foreground mb-1">Hasta</p>
             <CustomNumberInput
               value={rangeTo}
               maximumFractionDigits={20}
