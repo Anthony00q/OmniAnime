@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.3.7] - 2026-11-29
+
+### Descargas
+
+- Cuando se libera un cupo en un servidor, el siguiente episodio que esperaba ese cupo puede empezar de inmediato.
+- Las descargas HLS pueden empezar a recibir partes del vídeo sin esperar a que termine de llegar el archivo de inicio. Al reanudar, la aplicación comprueba varias partes guardadas a la vez para recuperar el progreso.
+- En **Detalles**, el botón de descarga muestra «Añadiendo…» mientras se incorporan los episodios a la cola y evita que se repita la solicitud.
+
+### Catálogo
+
+- En **Seleccionar rango**, el cursor de texto ya no aparece sobre los rótulos «Desde» y «Hasta».
+
 ## [1.3.6] - 2026-11-25
 
 ### Catálogo
