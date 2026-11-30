@@ -6,17 +6,17 @@ Las versiones fijadas viven en `scripts/tools-versions.json`
 (única fuente de verdad); este archivo documenta sus licencias y
 cómo cumplir las condiciones de redistribución.
 
-## ffmpeg 8.1.2 (`ffmpeg.exe`)
+## ffmpeg 9.1 (`ffmpeg.exe`)
 
 - Origen: Gyan Doshi (gyan.dev), variante **`essentials_build`**.
 - Paquete:
-  `https://github.com/GyanD/codexffmpeg/releases/download/8.1.2/ffmpeg-8.1.2-essentials_build.zip`
+  `https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip`
   (SHA-256 fijado en `tools-versions.json`); de él se extrae
   `bin/ffmpeg.exe` (la duración de vídeo la lee `music-metadata`, sin binarios).
 - Licencia: **GPLv3** (build estático; según la página oficial de builds,
   todos los builds son de 64-bit, estáticos y GPLv3).
 - Código fuente correspondiente: tarball oficial
-  `https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz`
+  `https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz`
   (espejo del desarrollo en `https://github.com/FFmpeg/FFmpeg`).
 - Obligaciones al distribuir el instalador de OmniAnime:
   1. Conservar este aviso junto a los binarios (este archivo viaja en el

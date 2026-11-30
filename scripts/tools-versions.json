@@ -1,12 +1,12 @@
 {
   "ffmpeg": {
-    "exePathInArchive": "ffmpeg-8.1.2-essentials_build/bin/ffmpeg.exe",
+    "exePathInArchive": "ffmpeg-9.1-essentials_build/bin/ffmpeg.exe",
     "license": "GPLv3 (build estatico gyan.dev)",
     "name": "ffmpeg",
-    "sha256": "db580001caa24ac104c8cb856cd113a87b0a443f7bdf47d8c12b1d740584a2ec",
+    "sha256": "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd",
     "source": "gyan.dev (Gyan Doshi)",
-    "url": "https://github.com/GyanD/codexffmpeg/releases/download/8.1.2/ffmpeg-8.1.2-essentials_build.zip",
+    "url": "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip",
     "variant": "essentials_build",
-    "version": "8.1.2"
+    "version": "9.1"
   }
 }

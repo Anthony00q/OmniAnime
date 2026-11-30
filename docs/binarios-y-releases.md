@@ -11,7 +11,7 @@ descargan con versión fijada y SHA256 verificado.
 
 Único lugar donde se fijan versión + URL + SHA256 del binario:
 
-- **ffmpeg** `8.1.2` variante `essentials_build` — ZIP versionado del
+- **ffmpeg** `9.1` variante `essentials_build` — ZIP versionado del
   [archivo de Gyan en GitHub](https://github.com/GyanD/codexffmpeg/releases)
   con SHA-256 público (solo se instala `ffmpeg.exe`;
   la duración la lee `music-metadata`, sin binarios).
