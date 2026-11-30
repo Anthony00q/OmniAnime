@@ -15,6 +15,7 @@ export const HLS_DOWNLOAD_SHARE = 0.9;
 
 const PLAYLIST_TIMEOUT_MS = 15_000;
 const SEGMENT_ATTEMPTS = 3;
+const RESUME_STAT_BATCH_SIZE = 16;
 
 const noop = (): void => undefined;
 
@@ -147,8 +148,10 @@ export async function downloadHlsToMp4(
       );
       return String(response.data ?? '');
     });
+  const transferAbort = new AbortController();
+  const transferSignal = signal ? AbortSignal.any([signal, transferAbort.signal]) : transferAbort.signal;
   const fetchPart = (url: string, partPath: string): Promise<number> =>
-    downloadHlsPart(url, partPath, { headers, httpAgent, httpsAgent, signal });
+    downloadHlsPart(url, partPath, { headers, httpAgent, httpsAgent, signal: transferSignal });
 
   const destDir = path.dirname(destPath);
   const cacheDir = path.join(destDir, '.cache');
@@ -281,37 +284,31 @@ export async function downloadHlsToMp4(
     if (!canResume) {
       await purgeHlsTemps();
     } else {
-      for (let i = 0; i < total; i += 1) {
-        const partPath = partPathFor(i);
-        try {
-          const st = await fsp.stat(partPath);
-          if (st.isFile() && st.size > 0) {
-            segmentParts[i] = partPath;
-            done += 1;
-            resumedSegments += 1;
-            downloadedBytes += st.size;
-          }
-        } catch {
-          /* hueco: se descarga */
-        }
+      for (let start = 0; start < total && !signal?.aborted; start += RESUME_STAT_BATCH_SIZE) {
+        const count = Math.min(RESUME_STAT_BATCH_SIZE, total - start);
+        await Promise.all(
+          Array.from({ length: count }, async (_, offset) => {
+            const index = start + offset;
+            const partPath = partPathFor(index);
+            const st = await fsp.stat(partPath).catch(noop);
+            if (st?.isFile() && st.size > 0) {
+              segmentParts[index] = partPath;
+              done += 1;
+              resumedSegments += 1;
+              downloadedBytes += st.size;
+            }
+          }),
+        );
       }
     }
+    signal?.throwIfAborted();
     await fsp.writeFile(sidecarPath, JSON.stringify(manifest)).catch(noop);
     await fsp.rm(path.join(cacheDir, `${baseName}.hls-mux.mp4`), { force: true }).catch(noop);
-    if (media.mapUri) {
-      mapPart = path.join(cacheDir, `${baseName}.hls-init.part`);
-      try {
-        downloadedBytes += await fetchPart(assertSameOriginUrl(media.mapUri, mediaBase), mapPart);
-      } catch (error: unknown) {
-        if (signal?.aborted || isAbortError(error)) return { ok: false, aborted: true, error: 'descarga abortada' };
-        return { ok: false, error: `no se pudo leer el init HLS: ${safeErrorMessage(error)}` };
-      }
-    }
-    report();
-    const fetchSegmentGuarded = async (url: string, index: number): Promise<string> => {
+    if (!media.mapUri) report();
+    const fetchSegmentGuarded = async (url: string, index: number): Promise<void> => {
       let lastError: unknown = null;
       for (let attempt = 1; attempt <= segmentAttempts; attempt += 1) {
-        if (signal?.aborted) return '';
+        if (transferSignal.aborted) return;
         try {
           const partPath = partPathFor(index);
           const bytes = await fetchPart(url, partPath);
@@ -319,11 +316,11 @@ export async function downloadHlsToMp4(
           done += 1;
           downloadedBytes += bytes;
           report();
-          return partPath;
+          return;
         } catch (error: unknown) {
           lastError = error;
-          if (signal?.aborted || isAbortError(error)) return '';
-          if (attempt < segmentAttempts) await sleepAbortable(attempt === 1 ? 1000 : 2000, signal);
+          if (transferSignal.aborted || isAbortError(error)) return;
+          if (attempt < segmentAttempts) await sleepAbortable(attempt === 1 ? 1000 : 2000, transferSignal);
         }
       }
       throw lastError instanceof Error ? lastError : new Error(`segmento ${index} irrecuperable`);
@@ -331,8 +328,24 @@ export async function downloadHlsToMp4(
 
     let next = 0;
     let segmentError: unknown = null;
-    const workers = Array.from({ length: Math.min(concurrency, total) }, async () => {
-      while (next < total && !signal?.aborted && !segmentError) {
+    let initFailure: HlsDownloadResult | undefined;
+    const pendingParts = total - done + Number(Boolean(media.mapUri));
+    const workers = Array.from({ length: Math.min(concurrency, pendingParts) }, async (_, workerIndex) => {
+      if (workerIndex === 0 && media.mapUri) {
+        mapPart = path.join(cacheDir, `${baseName}.hls-init.part`);
+        try {
+          downloadedBytes += await fetchPart(assertSameOriginUrl(media.mapUri, mediaBase), mapPart);
+          report();
+        } catch (error: unknown) {
+          initFailure =
+            signal?.aborted || isAbortError(error)
+              ? { ok: false, aborted: true, error: 'descarga abortada' }
+              : { ok: false, error: `no se pudo leer el init HLS: ${safeErrorMessage(error)}` };
+          transferAbort.abort();
+          return;
+        }
+      }
+      while (next < total && !transferSignal.aborted && !segmentError) {
         const index = next;
         next += 1;
         if (segmentParts[index]) continue;
@@ -348,6 +361,7 @@ export async function downloadHlsToMp4(
       await cleanupTransient();
       return { ok: false, aborted: true, error: 'descarga abortada' };
     }
+    if (initFailure) return initFailure;
     if (segmentError) {
       await cleanupTransient();
       return { ok: false, error: `segmento HLS irrecuperable: ${safeErrorMessage(segmentError).slice(0, 200)}` };
