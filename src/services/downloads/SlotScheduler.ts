@@ -18,7 +18,6 @@ import type { ActiveEpisodeProgress } from '../persistence/QueueStore';
 // tercero espera un hueco en vez de saturarlo. La concurrencia de streams por
 // intento es otro nivel (AttemptConcurrencyHandle) y aquí no se contabiliza.
 export const MAX_CONCURRENT_PER_SERVER = 2;
-export const SERVER_SLOT_POLL_MS = 200;
 
 // Efectos de la cola que emite la ejecución de EPs.
 export interface SlotRunOptions {
@@ -50,6 +49,7 @@ export interface SlotSchedulerDeps {
 export class SlotScheduler {
   // Slots vivos por servidor (itemId|server). Cuenta EPs, no conexiones.
   private readonly activeServerCounts = new Map<string, number>();
+  private readonly serverSlotWaiters = new Map<string, Set<(released: boolean) => void>>();
   // Época por item-run: los workers zombis (run ya terminado) deben salir, no reintentar
   private readonly runEpoch = new Map<string, number>();
 
@@ -79,15 +79,28 @@ export class SlotScheduler {
 
   async acquireServerSlot(item: QueueItem, episode: number, server: string, signal: AbortSignal): Promise<boolean> {
     const key = this.serverSlotKey(item.id, server);
-    for (;;) {
+    while (!signal.aborted && !this.pause.episodeInterrupted(item, episode)) {
       const used = this.activeServerCounts.get(key) ?? 0;
       if (used < MAX_CONCURRENT_PER_SERVER) {
         this.activeServerCounts.set(key, used + 1);
         return true;
       }
-      if (signal.aborted || this.pause.episodeInterrupted(item, episode)) return false;
-      await new Promise((resolve) => setTimeout(resolve, SERVER_SLOT_POLL_MS));
+      const released = await new Promise<boolean>((resolve) => {
+        const waiters = this.serverSlotWaiters.get(key) ?? new Set<(released: boolean) => void>();
+        const wake = (released: boolean) => {
+          signal.removeEventListener('abort', abort);
+          waiters.delete(wake);
+          if (waiters.size === 0) this.serverSlotWaiters.delete(key);
+          resolve(released);
+        };
+        const abort = () => wake(false);
+        waiters.add(wake);
+        this.serverSlotWaiters.set(key, waiters);
+        signal.addEventListener('abort', abort, { once: true });
+      });
+      if (!released) return false;
     }
+    return false;
   }
 
   releaseServerSlot(id: string, server: string): void {
@@ -95,11 +108,17 @@ export class SlotScheduler {
     const left = (this.activeServerCounts.get(key) ?? 1) - 1;
     if (left <= 0) this.activeServerCounts.delete(key);
     else this.activeServerCounts.set(key, left);
+    for (const wake of this.serverSlotWaiters.get(key) ?? []) wake(true);
   }
 
   purgeServerSlots(id: string): void {
     for (const key of Array.from(this.activeServerCounts.keys())) {
       if (key === id || key.startsWith(`${id}|`)) this.activeServerCounts.delete(key);
+    }
+    for (const [key, waiters] of this.serverSlotWaiters) {
+      if (key.startsWith(`${id}|`)) {
+        for (const wake of waiters) wake(false);
+      }
     }
   }
 
