@@ -61,7 +61,7 @@ export const EpisodeGridItem = memo(
           aria-describedby={availability ? 'dub-availability-note' : undefined}
           data-episode-number={num}
           aria-label={`Episodio ${num}${title && title !== 'Sin título' ? `: ${title}` : ''}${isDownloaded ? '. Descargado' : ''}${stateLabel ? `. ${stateLabel}` : ''}`}
-          className={`${isListView ? 'details-episode-row' : 'details-episode-card'} ${blocked ? 'cursor-not-allowed' : ''} @container/episode-tile group relative flex flex-col overflow-hidden rounded-xl border text-left transition-[background-color,border-color,box-shadow,color] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/70 ${
+          className={`${isListView ? 'details-episode-row' : 'details-episode-card'} ${blocked ? 'cursor-not-allowed' : ''} @container/episode-tile group relative flex flex-col overflow-hidden rounded-xl border text-left transition-[background-color,border-color,color] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/70 ${
             isChecked
               ? isListView
                 ? 'bg-primary/15 border-primary/70 shadow-[0_8px_24px_rgba(0,0,0,0.35)]'

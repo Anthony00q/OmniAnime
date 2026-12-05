@@ -1,7 +1,7 @@
 import { createContext, memo, lazy, Suspense, useCallback, useContext, useEffect, useMemo } from 'react';
 import { useAtom } from 'jotai';
 import { useQueryClient } from '@tanstack/react-query';
-import { Outlet, useLocation } from '@tanstack/react-router';
+import { lazyRouteComponent, Outlet, useLocation } from '@tanstack/react-router';
 import { AppToaster } from './components/AppToaster';
 import { syncNotificationSoundSettings } from './utils/sound';
 import clsx from 'clsx';
@@ -21,14 +21,11 @@ import { useDownloadNotifications } from './hooks/useDownloadNotifications';
 import { viewIdFromPath } from './utils/viewRoutes';
 import { activeProviderAtom, settingsAtom, toastPositionAtom, showCloseConfirmAtom } from './store/atoms';
 
-// Vistas del shell: lazy para cargar cada una al entrar y memo para que los
-// re-renders del chrome (toasts, ajustes, proveedor) no las arrastren.
+// Vistas con módulos diferidos y aisladas de los re-renders del shell.
 const HomeView = lazy(() => import('./views/home/HomeView').then((m) => ({ default: m.HomeView })));
 const ScheduleView = lazy(() => import('./views/schedule/ScheduleView').then((m) => ({ default: m.ScheduleView })));
-const CatalogView = lazy(() => import('./views/catalog/CatalogView').then((m) => ({ default: m.CatalogView })));
-const AnimeDetailsView = lazy(() =>
-  import('./views/animeDetails/AnimeDetailsView').then((m) => ({ default: m.AnimeDetailsView })),
-);
+const CatalogView = lazyRouteComponent(() => import('./views/catalog/CatalogView'), 'CatalogView');
+const AnimeDetailsView = lazyRouteComponent(() => import('./views/animeDetails/AnimeDetailsView'), 'AnimeDetailsView');
 const DownloaderView = lazy(() =>
   import('./views/downloader/DownloaderView').then((m) => ({ default: m.DownloaderView })),
 );
@@ -78,6 +75,22 @@ export default function App() {
   useKeyboardNavigation();
   useDownloadNotifications();
   useAppUpdate();
+
+  useEffect(() => {
+    let cancelled = false;
+    let detailsIdleId: number | undefined;
+    const catalogIdleId = window.requestIdleCallback(async () => {
+      await CatalogView.preload?.();
+      if (!cancelled) {
+        detailsIdleId = window.requestIdleCallback(() => void AnimeDetailsView.preload?.());
+      }
+    });
+    return () => {
+      cancelled = true;
+      window.cancelIdleCallback(catalogIdleId);
+      if (detailsIdleId !== undefined) window.cancelIdleCallback(detailsIdleId);
+    };
+  }, []);
 
   useEffect(() => {
     syncNotificationSoundSettings(settings);
