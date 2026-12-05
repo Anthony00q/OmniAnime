@@ -8,7 +8,7 @@ import * as path from 'path';
 import type { WebContents } from 'electron';
 import type { ThumbnailCommand, ThumbnailRequest } from '../../../types/thumbnails';
 import { safeErrorMessage } from '../../../utils/logging/redactLog';
-import type { LibraryMetadataRequest } from '../../../types/library';
+import type { DownloadedEpisodesRequest, LibraryMetadataRequest } from '../../../types/library';
 
 export function registerLibraryHandlers({
   libraryFileService,
@@ -162,10 +162,22 @@ export function registerLibraryHandlers({
       }
     },
   );
-  handleIpc('scan-episodes', async (_, animePath: string) => {
+  handleIpc('scan-episodes', async (_, input: string | DownloadedEpisodesRequest) => {
+    if (typeof input !== 'string') {
+      if (
+        (input?.providerId !== 'animeav1' && input?.providerId !== 'jkanime') ||
+        (input.lang !== 'SUB' && (input.lang !== 'DUB' || input.providerId !== 'animeav1')) ||
+        typeof input.slug !== 'string' ||
+        !input.slug.trim() ||
+        input.slug.length > 512
+      ) {
+        return fail('SCAN_EPISODES_INVALID', 'La ficha no es válida.');
+      }
+      return ok(await episodeFileService.scanDownloadedEpisodes(input, getAllowedBaseDirs()));
+    }
     try {
-      if (!isPathWithinAnyDirectory(animePath, getAllowedBaseDirs(), false)) return ok([]);
-      return ok(await episodeFileService.scanEpisodes(animePath));
+      if (!isPathWithinAnyDirectory(input, getAllowedBaseDirs(), false)) return ok([]);
+      return ok(await episodeFileService.scanEpisodes(input));
     } catch (error) {
       writeGlobalLog(error);
       return ok([]);

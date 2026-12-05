@@ -1,6 +1,7 @@
 import * as cryptolib from 'crypto';
 import type Database from 'better-sqlite3';
 import { measure } from './dbMetrics';
+import type { DownloadedEpisodesRequest } from '../../types/library';
 
 export function parseAlternativeTitlesColumn(value: unknown): string[] {
   if (typeof value !== 'string' || !value) return [];
@@ -23,6 +24,18 @@ export function folderHash(folderPath: string): string {
 
 export class FolderMetaRows {
   constructor(private readonly db: Database.Database) {}
+
+  findLinkedFolderPaths({ slug, providerId, lang }: DownloadedEpisodesRequest): string[] {
+    return measure('SELECT linked folder paths', () =>
+      this.db
+        .prepare<[string, string, string], string>(
+          `SELECT folder_path FROM folder_meta
+           WHERE slug = ? AND COALESCE(NULLIF(provider_id, ''), 'animeav1') = ? AND lang = ?`,
+        )
+        .pluck()
+        .all(slug, providerId, lang),
+    );
+  }
 
   getFolderMeta(folderPath: string): Record<string, unknown> | null {
     return measure('SELECT folder_meta', () => {

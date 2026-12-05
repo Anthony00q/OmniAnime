@@ -2,6 +2,11 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { isValidFolderName } from '../downloads/folderNaming';
 
+function isRelativePathInside(relative: string, allowBase: boolean): boolean {
+  if (relative === '') return allowBase;
+  return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`);
+}
+
 function isPathInside(basePath: string, targetPath: string, allowBase: boolean): boolean {
   const base = path.resolve(basePath);
   const target = path.resolve(targetPath);
@@ -12,8 +17,8 @@ function isPathInside(basePath: string, targetPath: string, allowBase: boolean):
   // Use normalized paths for relative on Windows to avoid case mismatch (C:\DOWNLOADS vs C:\Downloads)
   const relative = path.relative(baseNorm, targetNorm);
 
-  if (relative === '') return allowBase;
-  if (path.isAbsolute(relative) || relative === '..' || relative.startsWith(`..${path.sep}`)) return false;
+  if (!isRelativePathInside(relative, allowBase)) return false;
+  if (relative === '') return true;
 
   // handle junctions/symlinks via nearest existing
   let existingPath = target;
@@ -30,11 +35,25 @@ function isPathInside(basePath: string, targetPath: string, allowBase: boolean):
       isWin ? realBase.toLowerCase() : realBase,
       isWin ? realExisting.toLowerCase() : realExisting,
     );
-    return !path.isAbsolute(realRelative) && realRelative !== '..' && !realRelative.startsWith(`..${path.sep}`);
+    return isRelativePathInside(realRelative, true);
   } catch {
     // Si realpath falla (ruta aún no existe), caer al check relativo ya validado
     return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`);
   }
+}
+
+export async function resolveExistingLibraryFolder(target: string, baseDirectories: string[]): Promise<string | null> {
+  if (!path.isAbsolute(target)) return null;
+  for (const base of baseDirectories) {
+    if (!base || !isRelativePathInside(path.relative(base, target), false)) continue;
+    try {
+      const [realBase, realTarget] = await Promise.all([fs.promises.realpath(base), fs.promises.realpath(target)]);
+      if (isRelativePathInside(path.relative(realBase, realTarget), false)) return realTarget;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+  return null;
 }
 
 export function isPathWithinAnyDirectory(targetPath: string, baseDirectories: string[], allowBase = true): boolean {

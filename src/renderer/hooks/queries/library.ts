@@ -4,20 +4,26 @@ import {
   useQueryClient,
   useIsMutating,
   keepPreviousData,
+  skipToken,
   type QueryClient,
 } from '@tanstack/react-query';
 import { unwrap } from './unwrap';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ThumbnailCommand, ThumbnailPriority, ThumbnailRequest } from '@/types/thumbnails';
 import { reportRendererError } from '@/renderer/utils/rendererErrorReporting';
 import { useSetAtom } from 'jotai';
 import { selectedLibraryFolderAtom } from '@/renderer/store/atoms';
 import type {
+  DownloadedEpisodesRequest,
   LibraryMetadataPreview,
   LibraryMetadataRequest,
   LibraryMetadataResult,
   FolderRenamePreview,
 } from '@/types/library';
+import type { EpisodeDownloadedEvent } from '@/types/queue';
+
+const downloadedEpisodesKey = 'downloaded-episodes';
+const toEpisodeSet = (episodes: number[]): ReadonlySet<number> => new Set(episodes);
 
 export function usePreviewFolderRename(oldPath: string, newName: string, enabled: boolean) {
   return useQuery({
@@ -67,7 +73,7 @@ export function useApplyLibraryMetadata() {
     },
     onSettled: async () => {
       await Promise.all(
-        ['library', 'preview-rename', 'preview-folder-rename'].map((key) =>
+        ['library', 'preview-rename', 'preview-folder-rename', downloadedEpisodesKey].map((key) =>
           client.invalidateQueries({ queryKey: [key] }),
         ),
       );
@@ -265,6 +271,56 @@ export function useEpisodes(animePath: string | null) {
   });
 }
 
+export function useDownloadedEpisodes(request: DownloadedEpisodesRequest | null, routeSlug: string, dirs: string[]) {
+  const client = useQueryClient();
+  const { providerId, slug, lang } = request ?? {};
+  const queryKey = useMemo(
+    () => [downloadedEpisodesKey, providerId, slug, lang, dirs] as const,
+    [providerId, slug, lang, dirs],
+  );
+  const enabled = request !== null && dirs.some(Boolean);
+  const query = useQuery({
+    queryKey,
+    queryFn: request
+      ? async () => unwrap<number[]>(await window.api.invoke('scan-episodes', request), { toast: false })
+      : skipToken,
+    select: toEpisodeSet,
+    enabled,
+    networkMode: 'always',
+    staleTime: 0,
+    gcTime: 60_000,
+    refetchOnWindowFocus: true,
+    retry: false,
+  });
+
+  useEffect(() => {
+    if (!enabled) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = window.api.on('episode-downloaded', (event: EpisodeDownloadedEvent) => {
+      if (
+        !event.success ||
+        event.providerId !== providerId ||
+        (event.slug !== slug && event.slug !== routeSlug) ||
+        (event.lang ?? 'SUB') !== lang ||
+        timer !== undefined
+      ) {
+        return;
+      }
+      timer = setTimeout(() => {
+        timer = undefined;
+        const filters = { queryKey, exact: true };
+        void client.cancelQueries(filters).then(() => client.invalidateQueries(filters));
+      }, 200);
+    });
+    return () => {
+      clearTimeout(timer);
+      unsubscribe();
+    };
+  }, [client, enabled, lang, providerId, queryKey, routeSlug, slug]);
+
+  return enabled && !query.isError ? query.data : undefined;
+}
+
 export function usePreviewRename(animePath: string | null, style: 'minimal' | 'descriptive', enabled: boolean) {
   return useQuery({
     queryKey: ['preview-rename', animePath, style],
@@ -293,14 +349,16 @@ export function useLibraryActions() {
   const isMutating = useIsMutating({ mutationKey: ['library-files'] }) > 0;
   const prepare = async () => {
     await Promise.all(
-      ['library', 'episodes', 'preview-rename', 'preview-reorder'].map((key) =>
+      ['library', 'episodes', 'preview-rename', 'preview-reorder', downloadedEpisodesKey].map((key) =>
         queryClient.cancelQueries({ queryKey: [key] }),
       ),
     );
   };
   const refresh = async () => {
     await Promise.all(
-      ['library', 'preview-rename', 'preview-reorder'].map((key) => queryClient.invalidateQueries({ queryKey: [key] })),
+      ['library', 'preview-rename', 'preview-reorder', downloadedEpisodesKey].map((key) =>
+        queryClient.invalidateQueries({ queryKey: [key] }),
+      ),
     );
   };
 
@@ -331,6 +389,7 @@ export function useLibraryActions() {
         queryClient.invalidateQueries({ queryKey: ['episodes'] });
         queryClient.invalidateQueries({ queryKey: ['library'] });
       },
+      onSettled: () => queryClient.invalidateQueries({ queryKey: [downloadedEpisodesKey] }),
     }),
     renameFiles: useMutation({
       mutationKey: ['library-files', 'rename'],
@@ -377,6 +436,7 @@ export function useLibraryActions() {
         unwrap(await window.api.invoke('relink-folder', params.folderPath, params.slug, params.providerId ?? null)),
       onSuccess: () => {
         queryClient.invalidateQueries({ queryKey: ['library'] });
+        queryClient.invalidateQueries({ queryKey: [downloadedEpisodesKey] });
       },
     }),
   };

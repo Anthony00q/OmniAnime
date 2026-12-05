@@ -5,6 +5,8 @@ import { buildCanonicalEpisodeFileName, extractEpisodeNumberFromVideoFileName } 
 import { isEpisodeNumber } from '../../utils/episodeNumber';
 import { errorDetailForLog, safeErrorMessage } from '../../utils/logging/redactLog';
 import type { LibraryAssetService } from './LibraryAssetService';
+import type { DownloadedEpisodesRequest } from '../../types/library';
+import { resolveExistingLibraryFolder } from '../../utils/security/pathSecurity';
 
 export interface EpisodeFileSettings {
   namingStyle?: 'minimal' | 'descriptive';
@@ -13,6 +15,7 @@ export interface EpisodeFileSettings {
 export interface EpisodeFileServiceOptions {
   getSettings: () => EpisodeFileSettings;
   assetService: LibraryAssetService;
+  findLinkedFolderPaths?: (request: DownloadedEpisodesRequest) => string[];
   log: (error: unknown) => void;
   // Pares renombrados por operación para mover sus miniaturas (staging).
   onFilesRenamed?: (pairs: Array<{ from: string; to: string }>) => Promise<void> | void;
@@ -294,6 +297,34 @@ export class EpisodeFileService {
       total: preview.summary.total,
     };
     return result;
+  }
+
+  async scanDownloadedEpisodes(request: DownloadedEpisodesRequest, baseDirs: string[]): Promise<number[]> {
+    const folders = this.options.findLinkedFolderPaths?.(request) ?? [];
+    const visited = new Set<string>();
+    const episodes = new Set<number>();
+    for (const folder of folders) {
+      try {
+        const realFolder = await resolveExistingLibraryFolder(folder, baseDirs);
+        if (!realFolder || visited.has(realFolder)) continue;
+        visited.add(realFolder);
+
+        const entries = await fsp.readdir(realFolder, { withFileTypes: true });
+        for (const entry of entries) {
+          const { ext, name } = path.parse(entry.name);
+          if (!entry.isFile() || !VIDEO_EXTENSIONS.has(ext.toLowerCase())) continue;
+          if (/\.(?:hls-mux|part|tmp|downloading)$/i.test(name)) continue;
+          if (request.lang === 'SUB' && /_DUB$/i.test(name)) continue;
+          const episode = extractEpisodeNumberFromVideoFileName(entry.name);
+          if (isEpisodeNumber(episode)) episodes.add(episode);
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          this.options.log(`No se pudieron comprobar los episodios locales: ${errorDetailForLog(error)}`);
+        }
+      }
+    }
+    return Array.from(episodes).sort((a, b) => a - b);
   }
 
   async scanEpisodes(animePath: string): Promise<EpisodeFileRecord[]> {

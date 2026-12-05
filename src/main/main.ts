@@ -333,6 +333,7 @@ const libraryFileService = new LibraryFileService({
 const episodeFileService = new EpisodeFileService({
   getSettings: () => SettingsManager.get(),
   assetService: libraryAssetService,
+  findLinkedFolderPaths: (request) => database.findLinkedFolderPaths(request),
   log: writeGlobalLog,
   onFilesRenamed: (pairs) => thumbnailService.moveThumbnailsStaged(pairs),
 });

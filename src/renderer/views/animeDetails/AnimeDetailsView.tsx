@@ -12,6 +12,7 @@ import {
   List,
   BookOpen,
   FolderOpen,
+  HardDrive,
   ChevronDown,
   ChevronUp,
   Link2,
@@ -43,6 +44,7 @@ import {
   useDubAvailability,
   useAddToQueue,
   useConnectivityStatus,
+  useDownloadedEpisodes,
   useJkEpisodeThumbs,
   useAniListBanner,
   useAniListStudio,
@@ -364,6 +366,20 @@ export function AnimeDetailsView({ slug, onBack, onSelectAnime, isActive }: Anim
   }, [data?.episodes]);
 
   const episodeNumbers = useMemo(() => publishedEpisodes.map(({ num }) => num), [publishedEpisodes]);
+  const downloadedEpisodes = useDownloadedEpisodes(
+    isActive &&
+      episodeNumbers.length > 0 &&
+      (activeProviderId === 'animeav1' || activeProviderId === 'jkanime') &&
+      (selectedLang === 'SUB' || supportsDub)
+      ? { providerId: activeProviderId, slug: dataSlug || slug, lang: selectedLang }
+      : null,
+    slug,
+    outputDirs,
+  );
+  const downloadedCount = useMemo(
+    () => episodeNumbers.filter((num) => downloadedEpisodes?.has(num)).length,
+    [downloadedEpisodes, episodeNumbers],
+  );
   const allEpisodes = useMemo(
     () => publishedEpisodes.map((episode) => ({ ...episode, thumbnail: episodeThumbnails?.[episode.num] })),
     [publishedEpisodes, episodeThumbnails],
@@ -965,9 +981,9 @@ export function AnimeDetailsView({ slug, onBack, onSelectAnime, isActive }: Anim
 
               <div
                 data-episode-selection-toolbar
-                className="mb-4 grid min-w-0 grid-cols-1 items-center gap-x-4 gap-y-2 @[720px]/episodes:grid-cols-[minmax(0,1fr)_auto]"
+                className="mb-2 grid min-w-0 grid-cols-1 items-center gap-x-4 gap-y-2 @[424px]/episodes:mb-4 @[424px]/episodes:grid-cols-[minmax(0,1fr)_auto] @[720px]/episodes:mb-2"
               >
-                <div className="flex min-w-0 flex-wrap items-center gap-1">
+                <div className="col-span-full flex min-w-0 flex-wrap items-center gap-1 @[720px]/episodes:col-span-1">
                   <button
                     type="button"
                     onClick={selectAll}
@@ -1014,7 +1030,7 @@ export function AnimeDetailsView({ slug, onBack, onSelectAnime, isActive }: Anim
                     </div>
                   )}
                 </div>
-                <div className="flex min-w-0 flex-wrap items-center justify-end gap-3 @[720px]/episodes:flex-nowrap">
+                <div className="flex min-w-0 flex-wrap items-center justify-end gap-3 @[424px]/episodes:col-start-2 @[424px]/episodes:row-start-2 @[720px]/episodes:row-start-1 @[720px]/episodes:flex-nowrap">
                   <span className="w-[20ch] shrink-0 text-right text-xs font-medium tabular-nums text-muted-foreground">
                     {selected.size} {selected.size === 1 ? 'seleccionado' : 'seleccionados'}
                     {hiddenSelected > 0 && <span className="block">{hiddenSelected} fuera del filtro</span>}
@@ -1045,6 +1061,19 @@ export function AnimeDetailsView({ slug, onBack, onSelectAnime, isActive }: Anim
                     )}
                   </button>
                 </div>
+
+                {outputDirs.length > 0 && episodeNumbers.length > 0 && (
+                  <div className="flex min-h-5 min-w-0 items-center gap-1.5 text-xs tabular-nums text-muted-foreground @[424px]/episodes:col-start-1 @[424px]/episodes:row-start-2 @[720px]/episodes:col-span-full">
+                    {downloadedEpisodes && (
+                      <>
+                        <HardDrive aria-hidden="true" className="size-3.5 shrink-0 text-success" />
+                        <span>
+                          {downloadedCount} {downloadedCount === 1 ? 'descargado' : 'descargados'}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
 
               {rows.length === 0 ? (
@@ -1089,6 +1118,7 @@ export function AnimeDetailsView({ slug, onBack, onSelectAnime, isActive }: Anim
                           thumbnail={withThumbs ? thumbnail : undefined}
                           isChecked={selected.has(num)}
                           isListView={!withThumbs}
+                          isDownloaded={downloadedEpisodes?.has(num) ?? false}
                           availability={selectedLang === 'DUB' ? dub.states[num] || 'pending' : undefined}
                           onToggle={toggleEp}
                         />
@@ -1112,6 +1142,7 @@ export function AnimeDetailsView({ slug, onBack, onSelectAnime, isActive }: Anim
                       thumbnail={withThumbs ? thumbnail : undefined}
                       isChecked={selected.has(num)}
                       isListView={!withThumbs}
+                      isDownloaded={downloadedEpisodes?.has(num) ?? false}
                       availability={selectedLang === 'DUB' ? dub.states[num] || 'pending' : undefined}
                       onToggle={toggleEp}
                     />

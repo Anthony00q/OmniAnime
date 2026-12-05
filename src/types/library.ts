@@ -1,3 +1,12 @@
+import type { AnimeLanguage } from './anime';
+import type { DownloadProvider } from './queue';
+
+export interface DownloadedEpisodesRequest {
+  providerId: DownloadProvider;
+  slug: string;
+  lang: AnimeLanguage;
+}
+
 export interface LibraryMetaPreloadRow {
   folderName: string;
   folderPath: string;

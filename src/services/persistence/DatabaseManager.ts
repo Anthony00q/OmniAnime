@@ -248,6 +248,10 @@ export class DatabaseManager {
     return this.folderMetaRows?.getFolderMeta(folderPath) ?? null;
   }
 
+  findLinkedFolderPaths(request: Parameters<FolderMetaRows['findLinkedFolderPaths']>[0]): string[] {
+    return this.folderMetaRows?.findLinkedFolderPaths(request) ?? [];
+  }
+
   setFolderMeta(folderPath: string, data: Record<string, unknown>): void {
     this.folderMetaRows?.setFolderMeta(folderPath, data);
   }
