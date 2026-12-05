@@ -35,7 +35,6 @@ export function useKeyboardNavigation(): void {
       if (e.key !== 'Tab') return;
       const target = e.target as HTMLElement | null;
       if (target?.closest?.('[role="dialog"], [role="menu"], [data-sonner-toaster]')) return;
-      if (target?.closest?.('[data-provider-switcher]')) return;
       const focusable = Array.from(
         document.querySelectorAll<HTMLElement>(
           'a[href], button, input, textarea, select, [tabindex], [contenteditable="true"]',
@@ -60,7 +59,6 @@ export function useKeyboardNavigation(): void {
             : 0
           : (index + (e.shiftKey ? -1 : 1) + focusable.length) % focusable.length;
       const next = focusable[nextIndex];
-      if (next?.closest('[data-provider-switcher]')) return;
       if (target?.hasAttribute('data-native-tab') || next?.hasAttribute('data-native-tab')) return;
       e.preventDefault();
       e.stopPropagation();

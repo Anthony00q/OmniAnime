@@ -532,26 +532,6 @@ html[dir='ltr'] {
     background-color 150ms var(--ease-out);
 }
 
-.sidebar-provider-button:focus-visible {
-  text-decoration: underline 2px;
-  text-underline-offset: 4px;
-}
-
-.sidebar-provider-button:focus-visible::after {
-  position: absolute;
-  inset: auto calc(50% - 6px) 4px;
-  height: 2px;
-  background: currentColor;
-  content: '';
-}
-
-@media (forced-colors: active) {
-  .sidebar-provider-button:focus-visible::after {
-    forced-color-adjust: none;
-    background: CanvasText;
-  }
-}
-
 .sidebar-provider-indicator {
   top: 3px;
   width: calc((100% - (var(--provider-count) - 1) * 0.25rem) / var(--provider-count));

@@ -101,6 +101,7 @@ export function Sidebar({ currentView, setCurrentView }: SidebarProps) {
                 <AppTooltip key={provider.id} content={provider.name} enabled={!isExpanded} side="right">
                   <button
                     type="button"
+                    tabIndex={-1}
                     onClick={() => {
                       setShownProvider(provider.id);
                       handleProviderChange(provider.id);
