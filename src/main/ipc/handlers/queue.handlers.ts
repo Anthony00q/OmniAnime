@@ -1,5 +1,6 @@
 import { shell } from 'electron';
 import { handleIpc } from '../ipcGuard';
+import { providerFailureResponse } from '../providerFailure';
 import * as fs from 'fs';
 import * as path from 'path';
 import { fail, ok } from '../../../types/api';
@@ -25,8 +26,14 @@ export function registerQueueHandlers(dependencies: IpcRegistryDependencies): vo
   } = dependencies;
 
   handleIpc('add-to-queue', async (_, payload: QueueEnqueuePayload) => {
-    const result = await queueEnqueueService.enqueue(payload);
-    return result ? ok(result) : fail('ADD_TO_QUEUE_FAILED', 'No se pudo agregar a la cola');
+    try {
+      const result = await queueEnqueueService.enqueue(payload);
+      return result ? ok(result) : fail('ADD_TO_QUEUE_FAILED', 'No se pudo agregar a la cola');
+    } catch (error) {
+      const response = providerFailureResponse(error);
+      if (response) return response;
+      throw error;
+    }
   });
 
   handleIpc('cancel-download', async (_, id: string) => {

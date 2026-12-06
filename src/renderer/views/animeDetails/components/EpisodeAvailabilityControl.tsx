@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown, Loader2, TriangleAlert } from 'lucide-react';
 import type { AnimeLanguage } from '@/types/anime';
+import { providerWaitText } from '@/renderer/utils/providerNotice';
 
 interface EpisodeAvailabilityControlProps {
   lang: AnimeLanguage;
@@ -11,6 +12,7 @@ interface EpisodeAvailabilityControlProps {
   counts: { available: number; pending: number; errors: number; unsupported: number };
   checking: boolean;
   onRetry: () => void;
+  notice?: { title?: string; description?: string; retrySeconds: number };
 }
 
 export function EpisodeAvailabilityControl({
@@ -22,6 +24,7 @@ export function EpisodeAvailabilityControl({
   counts,
   checking,
   onRetry,
+  notice,
 }: EpisodeAvailabilityControlProps) {
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -160,15 +163,30 @@ export function EpisodeAvailabilityControl({
             <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
               Solo puedes seleccionar episodios comprobados y compatibles.
             </p>
+            {notice?.title && (
+              <div className="mt-3 border-t border-border pt-3 text-xs text-muted-foreground">
+                <p role="status" className="font-medium text-foreground">
+                  {notice.title}
+                </p>
+                {notice.retrySeconds > 0 ? (
+                  <p className="mt-1 tabular-nums" aria-hidden="true">
+                    Tiempo restante: {providerWaitText(notice.retrySeconds)}
+                  </p>
+                ) : (
+                  <p className="mt-1">{notice.description}</p>
+                )}
+              </div>
+            )}
             {!checking && counts.errors > 0 && (
               <button
                 type="button"
+                disabled={(notice?.retrySeconds ?? 0) > 0}
                 onClick={() => {
                   onRetry();
                   close();
                   triggerRef.current?.focus({ preventScroll: true });
                 }}
-                className="mt-3 min-h-11 rounded-lg bg-secondary px-3 text-xs font-medium transition-colors hover:bg-surface-elevated"
+                className="mt-3 min-h-11 rounded-lg bg-secondary px-3 text-xs font-medium transition-colors enabled:hover:bg-surface-elevated disabled:text-muted-foreground"
               >
                 Reintentar
               </button>

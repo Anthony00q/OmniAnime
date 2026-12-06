@@ -10,7 +10,7 @@ import {
   AnimeLanguage,
   EpisodeAvailability,
 } from '../../../types/anime';
-import { AnimeProvider, type ProviderModule } from '../AnimeProvider';
+import { AnimeProvider, type ProviderModule, type ProviderReadOptions } from '../AnimeProvider';
 import { isEpisodeNumber } from '../../../utils/episodeNumber';
 import { noopScopedLogger, type ScopedLogger } from '../../logging/AppLogger';
 import type { OutboundClient } from '../../../utils/security/outboundPolicy';
@@ -39,6 +39,10 @@ import {
 import { mapAv1Details, mapAv1DownloadLinks, mapAv1FiltersData, mapAv1HomeEpisode, mapAv1SearchResult } from './mapper';
 import { normalizeServerName, SERVER_CANDIDATES_ANIMEAV1 } from '../../../utils/serverUtils';
 import { errorDetailForLog } from '../../../utils/logging/redactLog';
+import { isProviderCancellation, ProviderRequestError, ProviderRequestGuard } from '../ProviderRequestGuard';
+
+const unreadable = () => new ProviderRequestError({ provider: 'animeav1', kind: 'unreadable' });
+type AvailabilityResult = EpisodeAvailability | ProviderRequestError;
 
 export class AnimeAV1Provider implements AnimeProvider {
   private readonly logger: ScopedLogger;
@@ -52,7 +56,12 @@ export class AnimeAV1Provider implements AnimeProvider {
     return 'AnimeAV1';
   }
 
-  private client: OutboundClient = createAv1Client();
+  private readonly guard = new ProviderRequestGuard('animeav1');
+  private client: OutboundClient = createAv1Client(this.guard);
+
+  getCooldown() {
+    return this.guard.cooldown;
+  }
   private homeRequest = 0;
   private scheduleRequest = 0;
   private readonly availabilityCache = new Map<string, { state: EpisodeAvailability; expires: number }>();
@@ -60,7 +69,7 @@ export class AnimeAV1Provider implements AnimeProvider {
     string,
     {
       controller: AbortController;
-      promise: Promise<EpisodeAvailability>;
+      promise: Promise<AvailabilityResult>;
       consumers: number;
     }
   >();
@@ -82,6 +91,7 @@ export class AnimeAV1Provider implements AnimeProvider {
     1,
     (data) => data.categories.length > 0 || data.genres.length > 0,
   );
+  private readonly directoryRead = new ProviderReadCache<string>(0, 0, () => false);
 
   private readonly CACHE_TTL = {
     home: 2 * 60 * 1000, // 2m
@@ -98,7 +108,7 @@ export class AnimeAV1Provider implements AnimeProvider {
     try {
       const r = await this.client.get(AV1_BASE_URL, { signal });
       const rows = parseAv1HomeRaw(r.data);
-      if (rows === null) throw new Error('Portada de AnimeAV1 no reconocida.');
+      if (rows === null) throw unreadable();
       const eps: HomeEpisode[] = [];
       const seen = new Set<string>();
       for (const raw of rows) {
@@ -115,45 +125,60 @@ export class AnimeAV1Provider implements AnimeProvider {
       return eps;
     } catch (e) {
       this.logger.error('animeav1 home: ' + errorDetailForLog(e));
-      throw new Error('No se pudo consultar el inicio de AnimeAV1.');
+      throw e;
     }
   }
 
-  async getSchedule(force = false, signal?: AbortSignal): Promise<ScheduleData | null> {
+  async getSchedule(force = false, options?: ProviderReadOptions): Promise<ScheduleData | null> {
     const now = Date.now();
     if (!force && this.cache.schedule && now - this.cache.schedule.timestamp < this.CACHE_TTL.schedule) {
       return this.cache.schedule.data;
     }
     const request = ++this.scheduleRequest;
     try {
-      const r = await this.client.get(av1ScheduleUrl(), { signal });
+      const r = await this.client.get(av1ScheduleUrl());
       const data = parseAv1Schedule(r.data);
+      if (!data) throw unreadable();
       if (data && request === this.scheduleRequest) this.cache.schedule = { data, timestamp: Date.now() };
       return data;
     } catch (e) {
       this.logger.error('animeav1 schedule: ' + errorDetailForLog(e));
+      if (options?.strict) throw e;
       return null;
     }
   }
 
-  async getFiltersData(force = false): Promise<CatalogFiltersData> {
+  private readDirectory(force: boolean): Promise<string> {
+    const url = av1CatalogPageUrl();
+    return this.directoryRead.read(url, force, async () => (await this.client.get<string>(url)).data);
+  }
+
+  async getFiltersData(force = false, options?: ProviderReadOptions): Promise<CatalogFiltersData> {
     try {
       return await this.filtersCache.read('directory', force, async () => {
-        const r = await this.client.get(av1CatalogPageUrl());
-        return mapAv1FiltersData(parseAv1Filters(r.data));
+        const filters = mapAv1FiltersData(parseAv1Filters(await this.readDirectory(force)));
+        if (!filters.categories.length && !filters.genres.length && !filters.years.length) {
+          throw unreadable();
+        }
+        return filters;
       });
     } catch (e) {
       this.logger.error('animeav1 filters: ' + errorDetailForLog(e));
+      if (options?.strict) throw e;
       return { categories: [], genres: [], years: [] };
     }
   }
 
-  async getCatalog(filters: CatalogFilters = {}, force = false): Promise<AnimeSearchResult[]> {
+  async getCatalog(
+    filters: CatalogFilters = {},
+    force = false,
+    options?: ProviderReadOptions,
+  ): Promise<AnimeSearchResult[]> {
     try {
       const url = av1CatalogUrl(filters);
       return await this.catalogCache.read(url, force, async () => {
-        const r = await this.client.get(url);
-        const html = r.data;
+        const html =
+          url === av1CatalogPageUrl() ? await this.readDirectory(force) : (await this.client.get<string>(url)).data;
         let results: AnimeSearchResult[] = [];
         const content = extractResultsContent(html);
         if (content !== null) {
@@ -164,10 +189,14 @@ export class AnimeAV1Provider implements AnimeProvider {
             this.logger.error('animeav1 parse svelte: ' + errorDetailForLog(e));
           }
         }
-        return results.length ? results : parseCatalogFallback(html, this.logger);
+        if (results.length || content?.trim() === '') return results;
+        const fallback = parseCatalogFallback(html, this.logger);
+        if (!fallback.length) throw unreadable();
+        return fallback;
       });
     } catch (e) {
-      this.logger.error('animeav1 search: ' + errorDetailForLog(e));
+      this.logger.error('animeav1 catalog: ' + errorDetailForLog(e));
+      if (options?.strict) throw e;
       return [];
     }
   }
@@ -180,49 +209,58 @@ export class AnimeAV1Provider implements AnimeProvider {
       if (content === null) {
         const fallback = parseCatalogFallback(html, this.logger);
         if (fallback.length || !options?.strict) return fallback;
-        throw new Error('No se pudo interpretar la búsqueda del proveedor.');
+        throw unreadable();
       }
       const results = parseAv1ResultBlocks(content);
       if (!results.length && content.trim() && options?.strict) {
         const fallback = parseCatalogFallback(html, this.logger);
         if (fallback.length) return fallback;
-        throw new Error('No se pudo interpretar la búsqueda del proveedor.');
+        throw unreadable();
       }
       return results.map((raw) => mapAv1SearchResult(raw, {}));
     } catch (error: unknown) {
-      if (
-        error instanceof Error &&
-        (error.name === 'CanceledError' ||
-          error.name === 'AbortError' ||
-          (error as { code?: string }).code === 'ERR_CANCELED')
-      ) {
-        if (options?.strict) throw new Error('La consulta se ha cancelado.');
-        return [];
-      }
+      if (isProviderCancellation(error)) return [];
       this.logger.error('animeav1 search: ' + errorDetailForLog(error));
-      if (options?.strict) throw new Error('No se pudo consultar AnimeAV1. Inténtalo de nuevo.');
+      if (options?.strict) throw error;
       return [];
     }
   }
 
-  async getDetails(slug: string, signal?: AbortSignal): Promise<AnimeDetails | null> {
+  async getDetails(slug: string, options?: ProviderReadOptions): Promise<AnimeDetails | null> {
+    if (!/^[a-z0-9_-]+$/i.test(slug)) return null;
     try {
-      const response = await this.client.get(av1MediaUrl(slug), { signal });
-      return mapAv1Details(parseAv1Details(response.data, slug), slug);
+      const response = await this.client.get(av1MediaUrl(slug));
+      const raw = parseAv1Details(response.data, slug);
+      if (!raw) throw unreadable();
+      return mapAv1Details(raw, slug);
     } catch (error) {
       this.logger.error('animeav1 details: ' + errorDetailForLog(error));
+      if (options?.strict) throw error;
       return null;
     }
   }
 
-  async getLinks(slug: string, ep: number, lang: 'SUB' | 'DUB' = 'SUB', signal?: AbortSignal): Promise<DownloadLink[]> {
+  async getLinks(
+    slug: string,
+    ep: number,
+    lang: 'SUB' | 'DUB' = 'SUB',
+    signal?: AbortSignal,
+    options?: ProviderReadOptions,
+  ): Promise<DownloadLink[]> {
     if (!/^[a-z0-9][a-z0-9-]*$/i.test(slug) || !isEpisodeNumber(ep) || ep <= 0 || (lang !== 'SUB' && lang !== 'DUB'))
       return [];
     try {
       const r = await this.client.get(av1EpisodeUrl(slug, ep), { signal });
+      if (options?.strict) {
+        const raw = parseAv1AvailabilityEntries(r.data, lang);
+        if (!raw) throw unreadable();
+        return mapAv1DownloadLinks(raw, lang);
+      }
       return mapAv1DownloadLinks(parseAv1LinkEntries(r.data, lang), lang);
     } catch (error) {
+      if (isProviderCancellation(error)) return [];
       this.logger.error('animeav1 links: ' + errorDetailForLog(error));
+      if (options?.strict) throw error;
       return [];
     }
   }
@@ -232,6 +270,7 @@ export class AnimeAV1Provider implements AnimeProvider {
     ep: number,
     lang: AnimeLanguage,
     signal?: AbortSignal,
+    options?: ProviderReadOptions,
   ): Promise<EpisodeAvailability> {
     if (signal?.aborted || !/^[a-z0-9][a-z0-9-]*$/i.test(slug) || !isEpisodeNumber(ep) || ep <= 0) return 'error';
     const key = `${slug}|${ep}|${lang}`;
@@ -241,13 +280,14 @@ export class AnimeAV1Provider implements AnimeProvider {
     if (request?.controller.signal.aborted) request = undefined;
     if (!request) {
       const controller = new AbortController();
-      const entry = { controller, consumers: 0, promise: Promise.resolve<EpisodeAvailability>('error') };
-      entry.promise = (async (): Promise<EpisodeAvailability> => {
+      const entry = { controller, consumers: 0, promise: Promise.resolve<AvailabilityResult>('error') };
+      entry.promise = (async (): Promise<AvailabilityResult> => {
         try {
           const { data: html } = await this.client.get(av1EpisodeUrl(slug, ep), { signal: controller.signal });
-          if (controller.signal.aborted || typeof html !== 'string') return 'error';
+          if (controller.signal.aborted) return 'error';
+          if (typeof html !== 'string') return unreadable();
           const raw = parseAv1AvailabilityEntries(html, lang);
-          if (raw === null) return 'error';
+          if (raw === null) return unreadable();
           const links = mapAv1DownloadLinks(raw, lang);
           const supported = links.some((link) =>
             (SERVER_CANDIDATES_ANIMEAV1 as readonly string[]).includes(normalizeServerName(link.server)),
@@ -262,8 +302,8 @@ export class AnimeAV1Provider implements AnimeProvider {
           if (this.availabilityCache.size > 512)
             this.availabilityCache.delete(this.availabilityCache.keys().next().value!);
           return state;
-        } catch {
-          return 'error';
+        } catch (error) {
+          return error instanceof ProviderRequestError ? error : 'error';
         } finally {
           if (this.availabilityRequests.get(key) === entry) this.availabilityRequests.delete(key);
         }
@@ -273,14 +313,15 @@ export class AnimeAV1Provider implements AnimeProvider {
     }
     const shared = request;
     shared.consumers++;
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       let settled = false;
-      const finish = (state: EpisodeAvailability) => {
+      const finish = (state: AvailabilityResult) => {
         if (settled) return;
         settled = true;
         signal?.removeEventListener('abort', abort);
         if (--shared.consumers === 0) shared.controller.abort();
-        resolve(state);
+        if (state instanceof ProviderRequestError && options?.strict) reject(state);
+        else resolve(typeof state === 'string' ? state : 'error');
       };
       const abort = () => finish('error');
       signal?.addEventListener('abort', abort, { once: true });

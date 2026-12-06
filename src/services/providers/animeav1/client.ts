@@ -2,6 +2,7 @@ import * as http from 'http';
 import * as https from 'https';
 import { createOutboundClient, type OutboundClient, type OutboundPolicy } from '../../../utils/security/outboundPolicy';
 import type { CatalogFilters } from '../../../types/anime';
+import { ProviderRequestGuard } from '../ProviderRequestGuard';
 
 export const AV1_BASE_URL = 'https://animeav1.com';
 const AV1_OUTBOUND_POLICY: OutboundPolicy = { allowedHosts: ['animeav1.com'], allowLoopback: false };
@@ -9,8 +10,8 @@ const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 const MAX_HTML_BYTES = 5 * 1024 * 1024;
 
-export function createAv1Client(): OutboundClient {
-  return createOutboundClient(
+export function createAv1Client(guard = new ProviderRequestGuard('animeav1')): OutboundClient {
+  const client = createOutboundClient(
     {
       headers: { 'User-Agent': USER_AGENT },
       timeout: 10000,
@@ -22,6 +23,11 @@ export function createAv1Client(): OutboundClient {
     },
     AV1_OUTBOUND_POLICY,
   );
+  return {
+    request: (config) => guard.run(() => client.request(config), config.signal),
+    get: (url, config) => guard.run(() => client.get(url, config), config?.signal),
+    post: (url, data, config) => guard.run(() => client.post(url, data, config), config?.signal),
+  };
 }
 
 export function av1ScheduleUrl(): string {
@@ -41,7 +47,8 @@ export function av1CatalogUrl(filters: CatalogFilters = {}): string {
   if (filters.genre && filters.genre.length > 0) {
     filters.genre.forEach((g: string) => params.append('genre', g));
   }
-  return `${AV1_BASE_URL}/catalogo?${params.toString()}`;
+  if (filters.page === 1 && params.size === 1) params.delete('page');
+  return params.size ? `${av1CatalogPageUrl()}?${params.toString()}` : av1CatalogPageUrl();
 }
 
 export function av1CatalogPageUrl(): string {

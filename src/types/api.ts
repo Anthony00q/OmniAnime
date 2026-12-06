@@ -1,14 +1,18 @@
+import type { ProviderFailure } from './providerFailure';
+
 // Forma estándar del error de IPC.
 export interface IpcErrorShape {
   ok: false;
   code: string;
   message: string;
+  providerFailure?: ProviderFailure;
 }
 
 // En el éxito, los datos viajan siempre en `data`.
 export interface IpcSuccess<R> {
   ok: true;
   data: R;
+  providerNotice?: ProviderFailure;
 }
 
 // Respuesta estándar de todo canal invoke: datos o error, nunca ambos.

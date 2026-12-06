@@ -1,5 +1,6 @@
 import type { ScheduleData } from '../../types/anime';
 import type { ProviderGatewayPort } from './ProviderGateway';
+import type { ProviderReadOptions } from './AnimeProvider';
 
 interface FreshCacheEntry {
   data: ScheduleData;
@@ -27,7 +28,7 @@ export class ScheduleService {
     private readonly logger: ScheduleLogger = console,
   ) {}
 
-  async getSchedule(force = false, providerId?: string): Promise<ScheduleData | null> {
+  async getSchedule(force = false, providerId?: string, options?: ProviderReadOptions): Promise<ScheduleData | null> {
     const requested =
       typeof providerId === 'string' && providerId.trim()
         ? this.providerGateway.getProvider(providerId.trim())
@@ -49,12 +50,20 @@ export class ScheduleService {
       return cached.data;
     }
 
-    if (!force && this.inFlight[cacheKey]) {
-      return this.inFlight[cacheKey];
-    }
+    const present = (request: Promise<ScheduleData | null>) => (options?.strict ? request : request.catch(() => null));
+    const active = this.inFlight[cacheKey];
+    if (!force && active) return present(active);
 
     const pending: Promise<ScheduleData | null> = Promise.resolve().then(async () => {
-      const data = await target.getSchedule(force);
+      let data: ScheduleData | null;
+      try {
+        data = await target.getSchedule(force, { strict: true });
+      } catch (error) {
+        const stale = !force && readStale();
+        if (!stale) throw error;
+        this.logger.warn(`[Schedule] fallo en ${cacheKey}. Usando cache de respaldo.`);
+        return stale;
+      }
       if (data) {
         if (this.inFlight[cacheKey] === pending) {
           const fetchedAt = Date.now();
@@ -74,7 +83,7 @@ export class ScheduleService {
 
     this.inFlight[cacheKey] = pending;
     try {
-      return await pending;
+      return await present(pending);
     } finally {
       if (this.inFlight[cacheKey] === pending) {
         delete this.inFlight[cacheKey];

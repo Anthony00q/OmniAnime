@@ -60,6 +60,7 @@ import { Dialog } from '@/renderer/components/Dialog';
 import { CustomNumberInput } from '@/renderer/components/CustomNumberInput';
 import { AppTooltip } from '@/renderer/components/ui/AppTooltip';
 import { ErrorState } from '@/renderer/components/ui/ErrorState';
+import { useProviderNotice } from '@/renderer/utils/providerNotice';
 import { LoadingState } from '@/renderer/components/ui/LoadingState';
 import { PosterImage } from '@/renderer/components/anime/PosterImage';
 import type { AnimeDetails, AnimeLanguage } from '@/types/anime';
@@ -81,10 +82,9 @@ interface AnimeDetailsProps {
 }
 
 export function AnimeDetailsView({ slug, onBack, onSelectAnime, isActive }: AnimeDetailsProps) {
-  const { data, isLoading, isError, refetch } = useAnimeDetails(slug);
+  const { data, isLoading, isError, error, refetch } = useAnimeDetails(slug);
   const isDetailsEmpty = !isLoading && !data;
   const { data: isOnline } = useConnectivityStatus(isDetailsEmpty && !!slug);
-  const showOfflineDetails = shouldShowOfflineEmpty(data ? 1 : 0, isOnline);
   const addToQueue = useAddToQueue();
   const activeProviderId = useAtomValue(activeProviderAtom);
   // Hero con solo banner de AniList o nada; sin provisional del proveedor.
@@ -419,7 +419,11 @@ export function AnimeDetailsView({ slug, onBack, onSelectAnime, isActive }: Anim
   // Cola JK: thumbs del rango visible sin tocar el eager.
   const queryClient = useQueryClient();
   const deferredProvider = useDeferredValue(useAtomValue(activeProviderAtom));
-  const [thumbWindow, setThumbWindow] = useState<{ from: number; to: number } | null>(null);
+  const detailsNotice = useProviderNotice(deferredProvider, error);
+  const showOfflineDetails =
+    (!detailsNotice.failure || detailsNotice.failure.kind === 'connection') &&
+    shouldShowOfflineEmpty(data ? 1 : 0, isOnline);
+  const [thumbWindow, setThumbWindow] = useState<{ slug: string; from: number; to: number } | null>(null);
   const vlistRef = useRef<VListHandle | null>(null);
   const [dubVisible, setDubVisible] = useState<number[]>([]);
   const dubEnabled =
@@ -436,6 +440,7 @@ export function AnimeDetailsView({ slug, onBack, onSelectAnime, isActive }: Anim
     dubVisible.length ? dubVisible : visibleEpNums,
     dubEnabled,
   );
+  const dubNotice = useProviderNotice(deferredProvider, dub.error);
   const selectableEpNums = useMemo(
     () => (selectedLang === 'DUB' ? episodeNumbers.filter((num) => dub.states[num] === 'available') : episodeNumbers),
     [selectedLang, episodeNumbers, dub.states],
@@ -539,7 +544,15 @@ export function AnimeDetailsView({ slug, onBack, onSelectAnime, isActive }: Anim
   }, [selectedLang, selectableSet]);
   const lastThumbReqRef = useRef<string>('');
   const requestTailThumbs = useCallback(() => {
-    if (!isActive || deferredProvider !== 'jkanime' || !withThumbs || !data || shouldVirtualize === null) return;
+    if (
+      !isActive ||
+      deferredProvider !== 'jkanime' ||
+      !withThumbs ||
+      dataSlug !== slug ||
+      !data ||
+      shouldVirtualize === null
+    )
+      return;
     const thumbs = ((data as AnimeDetails).episodeThumbnails || {}) as Record<number, string>;
     let nums: number[];
     if (shouldVirtualize && vlistRef.current) {
@@ -564,20 +577,26 @@ export function AnimeDetailsView({ slug, onBack, onSelectAnime, isActive }: Anim
     const key = `${slug}:${from}-${to}`;
     if (lastThumbReqRef.current === key) return;
     lastThumbReqRef.current = key;
-    setThumbWindow((prev) => (prev && prev.from === from && prev.to === to ? prev : { from, to }));
-  }, [isActive, deferredProvider, withThumbs, data, shouldVirtualize, rows, visibleEpisodes, slug]);
+    setThumbWindow((prev) => (prev?.slug === slug && prev.from === from && prev.to === to ? prev : { slug, from, to }));
+  }, [isActive, deferredProvider, withThumbs, data, dataSlug, shouldVirtualize, rows, visibleEpisodes, slug]);
 
   useEffect(() => {
     requestTailThumbs();
   }, [requestTailThumbs]);
 
-  const { data: tailThumbs } = useJkEpisodeThumbs(
+  const currentThumbWindow = thumbWindow?.slug === slug ? thumbWindow : null;
+  const {
+    data: tailThumbs,
+    error: thumbsError,
+    refetch: retryThumbs,
+  } = useJkEpisodeThumbs(
     slug,
     deferredProvider,
-    thumbWindow?.from ?? null,
-    thumbWindow?.to ?? null,
-    !!isActive && !!data && !isLoading,
+    currentThumbWindow?.from ?? null,
+    currentThumbWindow?.to ?? null,
+    !!isActive && withThumbs && dataSlug === slug && !isLoading,
   );
+  const thumbsNotice = useProviderNotice(deferredProvider, thumbsError);
 
   useEffect(() => {
     if (!tailThumbs || Object.keys(tailThumbs).length === 0) return;
@@ -703,16 +722,21 @@ export function AnimeDetailsView({ slug, onBack, onSelectAnime, isActive }: Anim
     return <LoadingState className="h-full bg-background" label="Cargando detalles" />;
   }
 
-  if (isError || !data) {
+  if (!data) {
     return (
       <div className="flex h-full flex-col items-center justify-center bg-background">
         <ErrorState
-          title={showOfflineDetails ? 'Sin conexión a internet' : 'No se encontró el anime'}
+          title={
+            showOfflineDetails
+              ? 'Sin conexión a internet'
+              : (detailsNotice.title ?? 'No se pudieron cargar los detalles')
+          }
           description={
             showOfflineDetails
               ? 'No se pudieron cargar los detalles. Comprueba tu conexión e inténtalo de nuevo.'
-              : 'No se pudieron cargar sus detalles.'
+              : detailsNotice.description
           }
+          retrySeconds={detailsNotice.retrySeconds}
           onRetry={() => refetch()}
         />
         <button
@@ -892,6 +916,15 @@ export function AnimeDetailsView({ slug, onBack, onSelectAnime, isActive }: Anim
               </div>
             </section>
 
+            {isError && (
+              <ErrorState
+                compact
+                title={detailsNotice.title}
+                description={detailsNotice.description}
+                retrySeconds={detailsNotice.retrySeconds}
+                onRetry={() => refetch()}
+              />
+            )}
             <section ref={episodesRef} className="@container/episodes">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                 <h3 className="shrink-0 text-xl font-bold text-foreground">Episodios</h3>
@@ -909,6 +942,7 @@ export function AnimeDetailsView({ slug, onBack, onSelectAnime, isActive }: Anim
                     counts={dubCounts}
                     checking={dub.checking}
                     onRetry={dub.retry}
+                    notice={dub.error ? dubNotice : undefined}
                   />
                   <div className="group relative">
                     <Search
@@ -1076,6 +1110,15 @@ export function AnimeDetailsView({ slug, onBack, onSelectAnime, isActive }: Anim
                 )}
               </div>
 
+              {withThumbs && Boolean(thumbsError) && thumbsNotice.failure && (
+                <ErrorState
+                  compact
+                  title={thumbsNotice.title}
+                  description={thumbsNotice.description}
+                  retrySeconds={thumbsNotice.retrySeconds}
+                  onRetry={() => retryThumbs()}
+                />
+              )}
               {rows.length === 0 ? (
                 episodeFilter ? (
                   <div className="flex flex-col items-center gap-3 py-8 text-center">

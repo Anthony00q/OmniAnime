@@ -19,6 +19,8 @@ import { PosterGridSkeleton } from '@/renderer/components/anime/PosterGridSkelet
 import { PageHeader } from '@/renderer/components/ui/PageHeader';
 import { SearchField } from '@/renderer/components/ui/SearchField';
 import { ErrorState } from '@/renderer/components/ui/ErrorState';
+import { useProviderNotice } from '@/renderer/utils/providerNotice';
+import { providerFailureCopy, readProviderFailure } from '@/types/providerFailure';
 import { EmptyState } from '@/renderer/components/ui/EmptyState';
 import { AppTooltip } from '@/renderer/components/ui/AppTooltip';
 
@@ -73,7 +75,8 @@ export function HomeView({ isActive }: { isActive?: boolean }) {
   const [showDropdown, setShowDropdown] = useState(false);
   const [activeSearchIndex, setActiveSearchIndex] = useState(-1);
 
-  const { data: items = [], isLoading, isError, refetch, refresh } = useHomeData();
+  const { data: items = [], isLoading, isError, error, refetch, refresh } = useHomeData();
+  const notice = useProviderNotice(dataProvider, error);
   const {
     ref: refreshIconRef,
     busy: refreshBusy,
@@ -105,8 +108,10 @@ export function HomeView({ isActive }: { isActive?: boolean }) {
     data: searchResults = [],
     isFetching: isSearching,
     isError: isSearchError,
+    error: searchError,
     refetch: retrySearch,
   } = useSearchAnime(debouncedQuery, !isProviderChanging && debouncedQuery.trim().length >= 3);
+  const searchNotice = useProviderNotice(dataProvider, searchError);
 
   useEffect(() => {
     const providerChanged = previousProviderRef.current !== providerId;
@@ -180,7 +185,8 @@ export function HomeView({ isActive }: { isActive?: boolean }) {
   const needConnectivity =
     isHomeEmpty || (dropdownOpen && !isSearching && searchResults.length === 0 && debouncedQuery.trim().length >= 3);
   const { data: isOnline } = useConnectivityStatus(needConnectivity);
-  const showOfflineEmpty = shouldShowOfflineEmpty(items.length, isOnline);
+  const showOfflineEmpty =
+    (!notice.failure || notice.failure.kind === 'connection') && shouldShowOfflineEmpty(items.length, isOnline);
   const showOfflineSearch = dropdownOpen && !isSearching && shouldShowOfflineEmpty(searchResults.length, isOnline);
 
   return (
@@ -257,16 +263,16 @@ export function HomeView({ isActive }: { isActive?: boolean }) {
                     </button>
                   ))}
                 </div>
-              ) : isSearchError ? (
-                <div role="alert" className="p-6 text-center text-sm text-muted-foreground">
-                  No se pudo consultar el proveedor.
-                  <button
-                    type="button"
-                    className="ml-2 min-h-11 rounded-lg px-3 text-foreground hover:bg-secondary"
-                    onClick={() => void retrySearch()}
-                  >
-                    Reintentar
-                  </button>
+              ) : isSearchError &&
+                (!showOfflineSearch || (searchNotice.failure && searchNotice.failure.kind !== 'connection')) ? (
+                <div className="px-4">
+                  <ErrorState
+                    compact
+                    title={searchNotice.title ?? 'No se pudo consultar el proveedor'}
+                    description={searchNotice.description}
+                    retrySeconds={searchNotice.retrySeconds}
+                    onRetry={() => void retrySearch()}
+                  />
                 </div>
               ) : showOfflineSearch ? (
                 <div className="p-6 text-center text-sm text-muted-foreground">
@@ -297,10 +303,11 @@ export function HomeView({ isActive }: { isActive?: boolean }) {
             </div>
             <PosterGridSkeleton count={12} />
           </>
-        ) : isError && !showOfflineEmpty && items.length === 0 ? (
+        ) : (isError || notice.retrySeconds > 0) && !showOfflineEmpty && items.length === 0 ? (
           <ErrorState
-            title="No se pudieron cargar los episodios"
-            description={`No se pudo actualizar el contenido de ${providerName}.`}
+            title={notice.title ?? 'No se pudieron cargar los episodios'}
+            description={notice.description ?? `No se pudo actualizar el contenido de ${providerName}.`}
+            retrySeconds={notice.retrySeconds}
             onRetry={() => refetch()}
           />
         ) : items.length === 0 ? (
@@ -366,14 +373,21 @@ export function HomeView({ isActive }: { isActive?: boolean }) {
                       type="button"
                       aria-label="Actualizar episodios"
                       aria-busy={refreshBusy}
-                      disabled={refreshBusy || providerId !== dataProvider}
+                      disabled={refreshBusy || providerId !== dataProvider || notice.retrySeconds > 0}
                       onClick={async () => {
                         try {
                           await runRefresh(refresh);
-                        } catch {
-                          toast.error('No se pudieron actualizar los episodios. Inténtalo de nuevo.', {
-                            id: 'home-refresh',
-                          });
+                        } catch (error) {
+                          const failure = readProviderFailure(error);
+                          if (failure?.retryAt) return;
+                          toast.error(
+                            failure
+                              ? providerFailureCopy(failure).title
+                              : 'No se pudieron actualizar los episodios. Inténtalo de nuevo.',
+                            {
+                              id: 'home-refresh',
+                            },
+                          );
                         }
                       }}
                       className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors after:absolute after:-inset-1.5 hover:bg-secondary/50 hover:text-foreground disabled:cursor-default disabled:opacity-50"
@@ -384,6 +398,14 @@ export function HomeView({ isActive }: { isActive?: boolean }) {
                 </AppTooltip>
               </div>
             </div>
+            {(notice.retrySeconds > 0 || (isError && notice.failure)) && (
+              <ErrorState
+                compact
+                title={notice.title}
+                description={notice.description}
+                retrySeconds={notice.retrySeconds}
+              />
+            )}
             <PosterGrid ref={gridRef}>
               {visibleItems.map((item: any, idx: number) => (
                 <HomePosterItem key={getHomeStaggerKey(item) ?? `home-item-${idx}`} item={item} priority={idx < 6} />

@@ -12,6 +12,7 @@ import {
 } from './PauseController';
 import type { RetryPolicy } from './RetryPolicy';
 import type { ActiveEpisodeProgress } from '../persistence/QueueStore';
+import { ProviderRequestError } from '../providers/ProviderRequestGuard';
 
 // Tope de EPs-INTENTO simultáneos contra el mismo servidor (NO de conexiones):
 // con 3 EPs en paralelo, como mucho 2 descargan del mismo host a la vez y el
@@ -65,6 +66,16 @@ export class SlotScheduler {
 
   private get retry(): RetryPolicy {
     return this.deps.retry;
+  }
+
+  private async readEpisodeLinks(item: QueueItem, episode: number, signal: AbortSignal) {
+    try {
+      return { links: await this.options.getEpisodeLinks(item, episode, signal) };
+    } catch (error) {
+      if (!(error instanceof ProviderRequestError)) throw error;
+      const wait = error.failure.retryAt ? ' Reintenta cuando termine la espera.' : '';
+      return { links: [], reason: `${error.message}.${wait}` };
+    }
   }
 
   serverSlotKey(id: string, server: string): string {
@@ -215,7 +226,7 @@ export class SlotScheduler {
       removeEpisode(item.failedEps, episode);
 
       const episodeAbort = this.pause.beginEpisode(item.id, episode);
-      const links = await this.options.getEpisodeLinks(item, episode, episodeAbort.signal);
+      const { links, reason } = await this.readEpisodeLinks(item, episode, episodeAbort.signal);
 
       if (episodeAbort.signal.aborted || this.pause.isCancelled(item.id)) {
         if ((item.cancelledEps || []).includes(episode)) {
@@ -278,8 +289,9 @@ export class SlotScheduler {
       }
 
       if (!links || links.length === 0) {
-        this.options.sendLog(`EP ${episode}: No se encontraron servidores disponibles`, 'error');
-        this.finalizeEpisodeResult(item, episode, dest, 'fail', 'No se encontraron servidores disponibles');
+        const message = reason ?? 'No se encontraron servidores disponibles';
+        this.options.sendLog(`EP ${episode}: ${message}`, 'error');
+        this.finalizeEpisodeResult(item, episode, dest, 'fail', message);
         this.pause.endEpisode(item.id, episode);
         this.pause.clearActiveItemIfIdle();
         continue;
@@ -596,7 +608,7 @@ export class SlotScheduler {
 
         const episodeAbort = this.pause.beginEpisode(item.id, episode);
         try {
-          const links = await this.options.getEpisodeLinks(item, episode, episodeAbort.signal);
+          const { links, reason } = await this.readEpisodeLinks(item, episode, episodeAbort.signal);
           if (episodeAbort.signal.aborted || this.pause.isCancelled(item.id)) {
             if ((item.cancelledEps || []).includes(episode)) {
               this.finalizeEpisodeResult(item, episode, dest, 'cancelled');
@@ -639,8 +651,9 @@ export class SlotScheduler {
             return;
           }
           if (!links || links.length === 0) {
-            this.options.sendLog(`EP ${episode}: No se encontraron servidores disponibles`, 'error');
-            this.finalizeEpisodeResult(item, episode, dest, 'fail', 'No se encontraron servidores disponibles');
+            const message = reason ?? 'No se encontraron servidores disponibles';
+            this.options.sendLog(`EP ${episode}: ${message}`, 'error');
+            this.finalizeEpisodeResult(item, episode, dest, 'fail', message);
             return;
           }
           const order = this.options.getServerPriorityOrder(item.providerId);

@@ -1,16 +1,17 @@
 import { useQuery, type QueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { EpisodeAvailability } from '@/types/anime';
 import { scanEpisodeAvailability } from '@/utils/episodeAvailabilityScan';
 import { useDeferredProvider } from './internal';
-import { unwrap } from './unwrap';
+import { retryProviderQuery, unwrap } from './unwrap';
+import { readProviderFailure } from '@/types/providerFailure';
 
 export function animeDetailsKey(provider: string, slug: string | null): (string | null)[] {
   return ['details', provider, slug];
 }
 
 export function fetchAnimeDetails(slug: string | null, provider: string): Promise<any> {
-  return window.api.invoke('get-details', { slug, provider }).then(unwrap);
+  return window.api.invoke('get-details', { slug, provider }).then((value) => unwrap(value, { toast: false }));
 }
 
 export function useAnimeDetails(slug: string | null) {
@@ -21,6 +22,7 @@ export function useAnimeDetails(slug: string | null) {
     queryFn: () => fetchAnimeDetails(slug, provider),
     enabled: !!slug,
     staleTime: 30 * 1000,
+    retry: retryProviderQuery,
   });
 }
 
@@ -35,6 +37,7 @@ export function prefetchAnimeDetails(
     queryKey: animeDetailsKey(provider, slug),
     queryFn: () => fetchAnimeDetails(slug, provider),
     staleTime: 30 * 1000,
+    retry: retryProviderQuery,
   });
 }
 
@@ -59,6 +62,8 @@ export function useDubAvailability(
   });
   const priorityRef = useRef(priority);
   const retryRef = useRef<(() => void) | null>(null);
+  const [notice, setNotice] = useState<{ slug: string; error: unknown }>();
+  const error = enabled && notice?.slug === slug ? notice.error : undefined;
   useEffect(() => {
     priorityRef.current = priority;
   }, [priority]);
@@ -68,6 +73,8 @@ export function useDubAvailability(
     const controller = new AbortController();
     const inFlight = new Set<string>();
     let scanning = false;
+    let sweep: AbortController | undefined;
+    let retryAt = 0;
     const check = async (episode: number) => {
       const requestId = crypto.randomUUID();
       inFlight.add(requestId);
@@ -77,8 +84,14 @@ export function useDubAvailability(
           .invoke('get-episode-availability', { provider, slug, episodes: [episode], lang: 'DUB', requestId })
           .then((value) => unwrap<Record<number, EpisodeAvailability> | null>(value, { toast: false }));
         state = result?.[episode] ?? 'error';
-      } catch {
+      } catch (error) {
         state = 'error';
+        const failure = readProviderFailure(error);
+        if (!controller.signal.aborted && failure) {
+          retryAt = Math.max(retryAt, failure.retryAt ?? 0);
+          if (failure.retryAt) sweep?.abort();
+          if (failure.retryAt || !retryAt) setNotice({ slug, error });
+        }
       } finally {
         inFlight.delete(requestId);
       }
@@ -93,10 +106,11 @@ export function useDubAvailability(
       }
     };
     const start = (shouldCheck: (entry: AvailabilityEntry | undefined) => boolean) => {
-      if (scanning) return;
+      if (scanning || retryAt > Date.now()) return;
       const cached = queryClient.getQueryData<AvailabilityCache>(key) ?? EMPTY_AVAILABILITY_CACHE;
       const pending = episodes.filter((episode) => shouldCheck(cached[episode]));
       if (pending.length === 0) return;
+      setNotice(undefined);
       if (pending.some((episode) => cached[episode])) {
         queryClient.setQueryData<AvailabilityCache>(key, (old) => {
           const next = { ...old };
@@ -105,16 +119,18 @@ export function useDubAvailability(
         });
       }
       scanning = true;
-      void scanEpisodeAvailability(pending, controller.signal, () => priorityRef.current, check).finally(() => {
+      sweep = new AbortController();
+      void scanEpisodeAvailability(pending, sweep.signal, () => priorityRef.current, check).finally(() => {
         scanning = false;
       });
     };
     const now = Date.now();
     start((entry) => !entry || entry.expires <= now);
-    retryRef.current = () => start((entry) => entry?.state === 'error');
+    retryRef.current = () => start((entry) => !entry || entry.state === 'error');
     return () => {
       retryRef.current = null;
       controller.abort();
+      sweep?.abort();
       for (const requestId of inFlight) {
         void window.api
           .invoke('cancel-episode-availability', requestId)
@@ -133,6 +149,7 @@ export function useDubAvailability(
     [entries],
   );
   const retry = useCallback(() => retryRef.current?.(), []);
-  const checking = enabled && provider === 'animeav1' && episodes.some((ep) => !entries[ep]);
-  return { states, checking, retry };
+  const checking =
+    enabled && provider === 'animeav1' && !readProviderFailure(error)?.retryAt && episodes.some((ep) => !entries[ep]);
+  return { states, checking, retry, error };
 }

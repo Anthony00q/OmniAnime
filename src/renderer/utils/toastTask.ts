@@ -1,5 +1,6 @@
 import { toast } from 'sonner';
 import { NOTIFICATION_DURATION } from '@/utils/notificationPolicy';
+import { providerFailureCopy, readProviderFailure } from '@/types/providerFailure';
 
 interface ToastTaskOptions<T> {
   loading: string;
@@ -41,8 +42,15 @@ export async function runToastTask<T>(task: () => Promise<T>, options: ToastTask
     if (isActive()) {
       const code = (error as { code?: unknown } | null)?.code;
       const message = error instanceof Error ? error.message : '';
-      if (code === 'IPC_TIMEOUT' || message.includes('tardó demasiado')) showUnconfirmed();
-      else toast.error(options.error, { id, duration: NOTIFICATION_DURATION.error });
+      const failure = readProviderFailure(error);
+      if (failure) {
+        const { title, description } = providerFailureCopy(failure);
+        toast.error(title, { id, duration: NOTIFICATION_DURATION.error, description });
+      } else if (code === 'IPC_TIMEOUT' || message.includes('tardó demasiado')) {
+        showUnconfirmed();
+      } else {
+        toast.error(options.error, { id, duration: NOTIFICATION_DURATION.error });
+      }
     }
     throw error;
   } finally {

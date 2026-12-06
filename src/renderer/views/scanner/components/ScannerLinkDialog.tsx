@@ -10,6 +10,7 @@ import { PosterImage } from '@/renderer/components/anime/PosterImage';
 import { LibraryMetadataDialog } from '@/renderer/components/anime/LibraryMetadataDialog';
 import { AnimeMetadataLine } from '@/renderer/components/anime/AnimeMetadataLine';
 import { useSearchAnime } from '@/renderer/hooks/useQueries';
+import { useProviderNotice, providerWaitText } from '@/renderer/utils/providerNotice';
 import { isIpcFailError } from '@/renderer/hooks/queries/unwrap';
 import { normalizeDisplayAnimeTitle } from '@/utils/titleUtils';
 
@@ -31,6 +32,7 @@ export function ScannerLinkDialog({
   const store = useStore();
   const showingSearch = submitted.length >= 3 && query.trim() === submitted;
   const search = useSearchAnime(submitted, showingSearch, providerId);
+  const notice = useProviderNotice(providerId, search.error);
   const searching = showingSearch && search.isFetching;
   const alternatives = [
     ...new Set(
@@ -40,7 +42,7 @@ export function ScannerLinkDialog({
     ),
   ].filter((title) => title.toLowerCase() !== query.trim().toLowerCase());
   const execute = (text = query) => {
-    if (searching) return;
+    if (searching || notice.retrySeconds > 0) return;
     if (store.get(activeProviderAtom) !== providerId) return;
     const value = text.trim();
     if (value.length < 3) return;
@@ -109,7 +111,7 @@ export function ScannerLinkDialog({
         />
         <button
           type="submit"
-          disabled={searching || query.trim().length < 3}
+          disabled={searching || notice.retrySeconds > 0 || query.trim().length < 3}
           aria-busy={searching}
           className="min-h-11 shrink-0 rounded-lg bg-secondary px-4 text-sm font-medium disabled:opacity-50"
         >
@@ -125,7 +127,7 @@ export function ScannerLinkDialog({
               <button
                 key={title}
                 type="button"
-                disabled={searching}
+                disabled={searching || notice.retrySeconds > 0}
                 onClick={() => execute(title)}
                 className="min-h-11 max-w-full rounded-lg border border-border-strong px-3 py-2 text-left text-[13px] text-foreground hover:bg-secondary wrap-anywhere"
               >
@@ -145,11 +147,16 @@ export function ScannerLinkDialog({
           <p role="status" className="py-4 text-sm text-muted-foreground">
             Buscando en el proveedor…
           </p>
-        ) : showingSearch && search.isError ? (
+        ) : (showingSearch && search.isError) || notice.retrySeconds > 0 ? (
           <p role="alert" className="py-4 text-sm text-destructive-fg">
             {isIpcFailError(search.error) && search.error.code === 'SEARCH_INVALID_URL'
               ? search.error.message
-              : 'No se pudo consultar el proveedor. Pulsa Buscar para reintentar.'}
+              : (notice.title ?? 'No se pudo consultar el proveedor. Pulsa Buscar para reintentar.')}
+            {notice.retrySeconds > 0 && (
+              <span className="block text-muted-foreground tabular-nums" aria-hidden="true">
+                Tiempo restante: {providerWaitText(notice.retrySeconds)}
+              </span>
+            )}
           </p>
         ) : showingSearch && search.data?.length ? (
           <div className="space-y-2">

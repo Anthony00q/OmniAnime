@@ -6,14 +6,17 @@ import {
   AnimeDetails,
   DownloadLink,
   HomeEpisode,
+  CatalogFilters,
   CatalogFiltersData,
   ScheduleData,
 } from '../../../types/anime';
-import { AnimeProvider, type ProviderModule } from '../AnimeProvider';
+import { AnimeProvider, type ProviderModule, type ProviderReadOptions } from '../AnimeProvider';
 import { noopScopedLogger, type ScopedLogger } from '../../logging/AppLogger';
 import { errorDetailForLog } from '../../../utils/logging/redactLog';
+import { isProviderCancellation, ProviderRequestError } from '../ProviderRequestGuard';
 import {
   createJkHttpClient,
+  createJkRequestGuard,
   jkAnimePageUrl,
   jkDirectoryResultsUrl,
   jkDirectoryUrl,
@@ -35,6 +38,7 @@ import {
   parseJkFilterOptions,
   parseJkSearchResults,
   isJkEmptySearchPage,
+  type JkDetailsRaw,
 } from './parser';
 import {
   collectJkEpisodeThumbs,
@@ -48,6 +52,7 @@ import {
 
 // Eager topado en 12 páginas (~192); la cola va bajo demanda.
 const JK_EPISODE_PAGES_MAX = 12;
+const unreadable = () => new ProviderRequestError({ provider: 'jkanime', kind: 'unreadable' });
 
 async function mapEpisodePages<T>(first: number, last: number, load: (page: number) => Promise<T>): Promise<T[]> {
   const results: T[] = [];
@@ -62,21 +67,34 @@ async function mapEpisodePages<T>(first: number, last: number, load: (page: numb
   return results;
 }
 
-// Contexto AJAX por slug con TTL corto.
+const JK_DETAILS_TTL_MS = 30_000;
 const JK_EPISODE_CONTEXT_TTL_MS = 120_000;
 // Tope de episodios por petición bajo demanda: acota el canal IPC.
 const JK_EPISODE_RANGE_MAX = 200;
+const JK_EPISODE_THUMB_PAGES_MAX = 32;
 // Tamaño de página si la primera respuesta no permite descubrirlo.
 const JK_EPISODE_PAGE_FALLBACK = 16;
 
 interface JkEpisodeAjaxContext {
+  slug: string;
   token: string;
   cookieStr: string;
   animeId: string;
   img: string;
-  lastPage: number;
+  pages: ProviderReadCache<JkEpisodePage>;
+}
+
+interface JkEpisodePage {
+  episodes: number[];
+  thumbnails: Record<number, string>;
+  total: number | null;
+  lastPage: number | null;
   pageSize: number;
-  expiresAt: number;
+}
+
+interface JkAnimePage {
+  raw: JkDetailsRaw;
+  ajax: JkEpisodeAjaxContext | null;
 }
 
 export class JkAnimeProvider implements AnimeProvider {
@@ -91,7 +109,12 @@ export class JkAnimeProvider implements AnimeProvider {
     return 'JkAnime';
   }
 
-  private readonly http: JkHttpClient = createJkHttpClient();
+  private readonly guard = createJkRequestGuard();
+  private readonly http: JkHttpClient = createJkHttpClient(this.guard);
+
+  getCooldown() {
+    return this.guard.cooldown;
+  }
   private readonly catalogCache = new ProviderReadCache<AnimeSearchResult[]>(
     120_000,
     20,
@@ -102,8 +125,7 @@ export class JkAnimeProvider implements AnimeProvider {
     1,
     (data) => data.categories.length > 0 || data.genres.length > 0,
   );
-  // Contextos AJAX por slug para la carga bajo demanda de miniaturas.
-  private readonly episodeAjaxContexts = new Map<string, JkEpisodeAjaxContext>();
+  private readonly animePages = new ProviderReadCache<JkAnimePage>(JK_EPISODE_CONTEXT_TTL_MS, 32, () => true);
 
   async getHome(): Promise<HomeEpisode[]> {
     try {
@@ -111,27 +133,34 @@ export class JkAnimeProvider implements AnimeProvider {
       return collectJkHomeEpisodes(cheerio.load(data), true);
     } catch (error) {
       this.logger.error(`jkanime home: ${errorDetailForLog(error)}`);
-      throw new Error('No se pudo consultar el inicio de JkAnime.');
+      throw error;
     }
   }
 
-  async getSchedule(): Promise<ScheduleData | null> {
+  async getSchedule(_force?: boolean, options?: ProviderReadOptions): Promise<ScheduleData | null> {
     try {
       const { data } = await this.http.get(jkScheduleUrl());
-      return collectJkSchedule(cheerio.load(data));
+      const schedule = collectJkSchedule(cheerio.load(data));
+      if (!schedule) throw unreadable();
+      return schedule;
     } catch (error) {
       this.logger.error(`jkanime schedule: ${errorDetailForLog(error)}`);
+      if (options?.strict) throw error;
       return null;
     }
   }
 
-  async getCatalog(filters: any = {}, force = false): Promise<AnimeSearchResult[]> {
+  async getCatalog(
+    filters: CatalogFilters = {},
+    force = false,
+    options?: ProviderReadOptions,
+  ): Promise<AnimeSearchResult[]> {
     try {
       const page = filters.page || 1;
 
       if (filters.search && filters.search.trim()) {
         if (page > 1) return [];
-        const searchResults = await this.search(filters.search);
+        const searchResults = await this.search(filters.search, { strict: options?.strict });
         return mapJkCatalogFromSearch(searchResults);
       }
 
@@ -139,6 +168,7 @@ export class JkAnimeProvider implements AnimeProvider {
       return await this.catalogCache.read(url, force, async () => {
         const { data } = await this.http.get(url);
         const catalog = extractJkAnimesEntries(data, this.logger);
+        if (!catalog) throw unreadable();
         const results: AnimeSearchResult[] = [];
         for (const item of catalog.entries) {
           const mapped = mapJkAnimeEntry(item);
@@ -147,10 +177,12 @@ export class JkAnimeProvider implements AnimeProvider {
             this.logger.warn('jkanime catalog: entrada de anime descartada (slug/título ausente).');
           }
         }
+        if (catalog.entries.length && !results.length) throw unreadable();
         return results;
       });
     } catch (error) {
       this.logger.error(`jkanime catalog: ${errorDetailForLog(error)}`);
+      if (options?.strict) throw error;
       return [];
     }
   }
@@ -161,253 +193,257 @@ export class JkAnimeProvider implements AnimeProvider {
       const $ = cheerio.load(data);
       const results = parseJkSearchResults($);
       if (!results.length && options?.strict && !isJkEmptySearchPage($)) {
-        throw new Error('No se pudo interpretar la búsqueda del proveedor.');
+        throw unreadable();
       }
       return results.map(mapJkSearchResult);
     } catch (error: unknown) {
-      if (
-        error instanceof Error &&
-        (error.name === 'CanceledError' ||
-          error.name === 'AbortError' ||
-          (error as { code?: string }).code === 'ERR_CANCELED')
-      ) {
-        if (options?.strict) throw new Error('La consulta se ha cancelado.');
-        return [];
-      }
+      if (isProviderCancellation(error)) return [];
       this.logger.error(`jkanime search: ${errorDetailForLog(error)}`);
-      if (options?.strict) throw new Error('No se pudo consultar JkAnime. Inténtalo de nuevo.');
+      if (options?.strict) throw error;
       return [];
     }
   }
 
-  private seedEpisodeAjaxContext(
-    slug: string,
-    init: { token: unknown; cookieStr: unknown; animeId: unknown; img: unknown; lastPage: unknown; pageSize: unknown },
-  ): void {
-    const cleanSlug = String(slug || '').trim();
-    const token = String(init.token || '');
-    const animeId = String(init.animeId || '');
-    if (!cleanSlug || !token || !animeId) return;
-    const lastPage =
-      typeof init.lastPage === 'number' && Number.isFinite(init.lastPage) ? Math.max(1, Math.floor(init.lastPage)) : 1;
-    const pageSize =
-      typeof init.pageSize === 'number' && Number.isFinite(init.pageSize) && init.pageSize > 0
-        ? Math.floor(init.pageSize)
-        : JK_EPISODE_PAGE_FALLBACK;
-    if (this.episodeAjaxContexts.size > 50) {
-      const oldest = this.episodeAjaxContexts.keys().next();
-      if (!oldest.done) this.episodeAjaxContexts.delete(oldest.value);
-    }
-    this.episodeAjaxContexts.set(cleanSlug, {
-      token,
-      cookieStr: String(init.cookieStr || ''),
-      animeId,
-      img: String(init.img || ''),
-      lastPage,
-      pageSize,
-      expiresAt: Date.now() + JK_EPISODE_CONTEXT_TTL_MS,
+  private readAnimePage(slug: string, force = false): Promise<JkAnimePage> {
+    if (!/^[a-z0-9_-]+$/i.test(slug)) return Promise.reject(new Error('Ficha de JkAnime no válida.'));
+    return this.animePages.read(slug, force, async () => {
+      const response = await this.http.get(jkAnimePageUrl(slug));
+      const $ = cheerio.load(response.data);
+      if (!$('.anime_info h3, #guardar-anime[data-anime], .anime_pic img').length) {
+        throw unreadable();
+      }
+      const raw = parseJkDetails($, slug);
+      const { token, animeId, img } = parseJkAjaxSeed($);
+      const ajax =
+        token && animeId && /^\d+$/.test(animeId)
+          ? {
+              slug,
+              token,
+              animeId,
+              img,
+              cookieStr: setCookieHeader(response.headers ?? {}),
+              pages: new ProviderReadCache<JkEpisodePage>(
+                JK_DETAILS_TTL_MS,
+                40,
+                (page) => page.episodes.length > 0 || page.total === 0,
+              ),
+            }
+          : null;
+      return { raw, ajax };
     });
   }
 
-  private async resolveEpisodeAjaxContext(slug: string): Promise<JkEpisodeAjaxContext | null> {
-    const cleanSlug = String(slug || '').trim();
-    if (!cleanSlug) return null;
-    const cached = this.episodeAjaxContexts.get(cleanSlug);
-    if (cached && cached.expiresAt > Date.now()) return cached;
-    this.episodeAjaxContexts.delete(cleanSlug);
-    try {
-      const res = await this.http.get(jkAnimePageUrl(cleanSlug));
-      const $ = cheerio.load(res.data);
-      const cookieStr = setCookieHeader(res.headers);
-      const { token, animeId, img } = parseJkAjaxSeed($);
-      const first = await this.http.post(
-        jkEpisodesAjaxUrl(String(animeId), 1),
-        new URLSearchParams({ _token: String(token || ''), id: String(animeId || ''), p: '1' }).toString(),
+  private readEpisodePage(ctx: JkEpisodeAjaxContext, page: number): Promise<JkEpisodePage> {
+    return ctx.pages.read(String(page), false, async () => {
+      const { data } = await this.http.post<{ data?: unknown; total?: number; last_page?: number }>(
+        jkEpisodesAjaxUrl(ctx.animeId, page),
+        new URLSearchParams({ _token: ctx.token, id: ctx.animeId, p: String(page) }).toString(),
         {
           headers: {
             'Content-Type': 'application/x-www-form-urlencoded',
             'X-Requested-With': 'XMLHttpRequest',
-            Cookie: cookieStr,
-            Referer: jkAnimePageUrl(cleanSlug),
+            Cookie: ctx.cookieStr,
+            Referer: jkAnimePageUrl(ctx.slug),
           },
         },
       );
-      this.seedEpisodeAjaxContext(cleanSlug, {
-        token,
-        cookieStr,
-        animeId,
-        img,
-        lastPage: first.data?.last_page,
-        pageSize: Array.isArray(first.data?.data) ? first.data.data.length : 0,
-      });
-      return this.episodeAjaxContexts.get(cleanSlug) || null;
-    } catch {
-      return null;
-    }
+      const reportedTotal = data?.total ?? -1;
+      const total =
+        Number.isInteger(reportedTotal) && reportedTotal >= 0 && reportedTotal <= 5000 ? reportedTotal : null;
+      if (!Array.isArray(data?.data) && (page !== 1 || total === null)) {
+        throw unreadable();
+      }
+      const items = Array.isArray(data?.data) ? data.data : [];
+      const episodes: number[] = [];
+      for (const item of items) {
+        const episode = parseEpisodeNumber(item?.number);
+        if (episode !== null && episode > 0 && episode <= 5000) episodes.push(episode);
+      }
+      if (items.length && !episodes.length) throw unreadable();
+      const lastPage = data?.last_page ?? 0;
+      return {
+        episodes,
+        thumbnails: collectJkEpisodeThumbs(items, ctx.img),
+        total,
+        lastPage:
+          Array.isArray(data?.data) && Number.isInteger(lastPage) && lastPage > 0 ? Math.min(lastPage, 5000) : null,
+        pageSize: items.length || JK_EPISODE_PAGE_FALLBACK,
+      };
+    });
   }
 
-  // Thumbs JK de un rango; nunca lanza ({} ante fallo o entrada inválida).
-  async getEpisodeThumbs(slug: string, fromEp: number, toEp: number): Promise<Record<number, string>> {
+  private async findEpisodePage(
+    load: (page: number) => Promise<JkEpisodePage | null>,
+    number: number,
+    first: JkEpisodePage,
+  ): Promise<number> {
+    let low = 1;
+    let high = first.lastPage ?? 1;
+    const estimatedPage = Math.max(1, Math.min(high, Math.floor((number - 1) / first.pageSize) + 1));
+    let page = estimatedPage;
+    // El índice estimado es una pista; el directorio pagina filas en orden de episodio.
+    while (low <= high) {
+      const data = await load(page);
+      if (!data) return estimatedPage;
+      const min = data.episodes.reduce((value, episode) => Math.min(value, episode), Infinity);
+      const max = data.episodes.reduce((value, episode) => Math.max(value, episode), -Infinity);
+      if (number < min) high = page - 1;
+      else if (number > max) low = page + 1;
+      else return page;
+      page = Math.floor((low + high) / 2);
+    }
+    return low;
+  }
+
+  async getEpisodeThumbs(
+    slug: string,
+    fromEp: number,
+    toEp: number,
+    options?: ProviderReadOptions,
+  ): Promise<Record<number, string>> {
     try {
       let from = Number(fromEp);
       let to = Number(toEp);
-      if (!Number.isFinite(from) || !Number.isFinite(to)) return {};
-      if (from < 1) from = 1;
+      if (!Number.isFinite(from) || !Number.isFinite(to) || from > 5000 || to <= 0) return {};
+      from = Math.max(from, 0);
       if (to < from) return {};
       if (to - from + 1 > JK_EPISODE_RANGE_MAX) to = from + JK_EPISODE_RANGE_MAX - 1;
-      const ctx = await this.resolveEpisodeAjaxContext(slug);
+      const { ajax: ctx } = await this.readAnimePage(slug);
       if (!ctx) return {};
-      const firstPage = Math.floor((from - 1) / ctx.pageSize) + 1;
-      const lastPage = Math.min(ctx.lastPage, Math.floor((to - 1) / ctx.pageSize) + 1);
-      if (firstPage > ctx.lastPage) return {};
-      const out: Record<number, string> = {};
-      const results = await mapEpisodePages(firstPage, lastPage, async (page) => {
-        try {
-          const pageParams = new URLSearchParams({ _token: ctx.token, id: ctx.animeId, p: String(page) });
-          const rp = await this.http.post(jkEpisodesAjaxUrl(ctx.animeId, page), pageParams.toString(), {
-            headers: {
-              'Content-Type': 'application/x-www-form-urlencoded',
-              'X-Requested-With': 'XMLHttpRequest',
-              Cookie: ctx.cookieStr,
-              Referer: jkAnimePageUrl(String(slug).trim()),
-            },
+      const first = await this.readEpisodePage(ctx, 1);
+      if (!first.episodes.length) return {};
+      const loaded = new Map<number, Promise<JkEpisodePage | null>>();
+      let failure: ProviderRequestError | undefined;
+      loaded.set(1, Promise.resolve(first));
+      const load = (page: number) => {
+        let pending = loaded.get(page);
+        if (!pending) {
+          pending = this.readEpisodePage(ctx, page).catch((error: unknown) => {
+            if (error instanceof ProviderRequestError && (!failure || error.failure.retryAt)) failure = error;
+            return null;
           });
-          return collectJkEpisodeThumbs(rp.data?.data, ctx.img);
-        } catch {
-          return {};
+          loaded.set(page, pending);
         }
-      });
-      for (const thumbs of results) Object.assign(out, thumbs);
-      // Solo el rango pedido: el mapa por página puede traer vecinos.
+        return pending;
+      };
+      const [start, end] = await Promise.all([
+        this.findEpisodePage(load, from, first),
+        to === from ? null : this.findEpisodePage(load, to, first),
+      ]);
+      const startPage = Math.min(start, end ?? start);
+      const lastPage = Math.min(
+        Math.max(start, end ?? start),
+        first.lastPage ?? 1,
+        startPage + JK_EPISODE_THUMB_PAGES_MAX - 1,
+      );
+      const results = await mapEpisodePages(startPage, lastPage, load);
       const ranged: Record<number, string> = {};
-      for (const [key, url] of Object.entries(out)) {
-        const num = Number(key);
-        if (isEpisodeNumber(num) && num >= from && num <= to) ranged[num] = url;
+      for (const page of results) {
+        if (!page) continue;
+        for (const [key, url] of Object.entries(page.thumbnails)) {
+          const num = Number(key);
+          if (num >= from && num <= to) ranged[num] = url;
+        }
       }
+      if (options?.strict && failure) throw failure;
       return ranged;
-    } catch {
+    } catch (error) {
+      if (options?.strict) throw error;
       return {};
     }
   }
 
-  async getDetails(slug: string): Promise<AnimeDetails | null> {
+  async getMetadata(slug: string, force = false, options?: ProviderReadOptions): Promise<AnimeDetails | null> {
     try {
-      const res = await this.http.get(jkAnimePageUrl(slug));
-      const $ = cheerio.load(res.data);
-
-      let epsCount: number | null = null;
-      const episodeThumbnails: Record<number, string> = {};
-      const publishedEpisodes = new Set<number>();
-      const collectEpisodes = (items: unknown): void => {
-        if (!Array.isArray(items)) return;
-        for (const item of items) {
-          const num = parseEpisodeNumber(item?.number);
-          if (num !== null && num > 0 && num <= 5000) publishedEpisodes.add(num);
-        }
-      };
-      try {
-        const cookieStr = setCookieHeader(res.headers);
-        const { token, animeId, img } = parseJkAjaxSeed($);
-
-        if (token && animeId) {
-          const params = new URLSearchParams();
-          params.append('_token', token);
-          params.append('id', animeId);
-          params.append('p', '1');
-          const ajaxConfig = () => ({
-            headers: {
-              'Content-Type': 'application/x-www-form-urlencoded',
-              'X-Requested-With': 'XMLHttpRequest',
-              Cookie: cookieStr,
-              Referer: jkAnimePageUrl(slug),
-            },
-          });
-
-          const aj = await this.http.post(jkEpisodesAjaxUrl(animeId, 1), params.toString(), ajaxConfig());
-
-          const total = aj.data?.total;
-          if (typeof total === 'number' && Number.isInteger(total) && total > 0 && total <= 5000) {
-            epsCount = total;
-          }
-          Object.assign(episodeThumbnails, collectJkEpisodeThumbs(aj.data?.data, img));
-          collectEpisodes(aj.data?.data);
-          // Siembra best-effort: nunca rompe la ficha.
-          try {
-            this.seedEpisodeAjaxContext(slug, {
-              token,
-              cookieStr,
-              animeId,
-              img,
-              lastPage: aj.data?.last_page,
-              pageSize: Array.isArray(aj.data?.data) ? aj.data.data.length : 0,
-            });
-          } catch {}
-
-          const lastPage = aj.data?.last_page;
-          const pages =
-            typeof lastPage === 'number' && Number.isFinite(lastPage)
-              ? Math.min(Math.max(1, Math.floor(lastPage)), JK_EPISODE_PAGES_MAX)
-              : 1;
-          const results = await mapEpisodePages(2, pages, async (page) => {
-            try {
-              const pageParams = new URLSearchParams(params);
-              pageParams.set('p', String(page));
-              const rp = await this.http.post(jkEpisodesAjaxUrl(animeId, page), pageParams.toString(), ajaxConfig());
-              collectEpisodes(rp.data?.data);
-              return collectJkEpisodeThumbs(rp.data?.data, img);
-            } catch {
-              return {};
-            }
-          });
-          for (const thumbs of results) Object.assign(episodeThumbnails, thumbs);
-        }
-      } catch (e) {
-        this.logger.warn(`jkanime details: sin conteo exacto de episodios, fallback. ${errorDetailForLog(e)}`);
-      }
-
-      // Sin dato real del AJAX no se inventa cantidad: [] = desconocido.
-      const extraCount = [...publishedEpisodes].filter((ep) => !Number.isInteger(ep)).length;
-      const episodes =
-        epsCount !== null && publishedEpisodes.size < epsCount
-          ? [...new Set([...Array.from({ length: epsCount - extraCount }, (_, i) => i + 1), ...publishedEpisodes])]
-          : [...publishedEpisodes];
-      episodes.sort((a, b) => a - b);
-      return mapJkDetails(parseJkDetails($, slug), slug, { episodes, episodeThumbnails });
+      const { raw } = await this.readAnimePage(slug, force);
+      return mapJkDetails(raw, slug, { episodes: [], episodeThumbnails: {} });
     } catch (error) {
-      this.logger.error(`jkanime details: ${errorDetailForLog(error)}`);
+      this.logger.error(`jkanime metadata: ${errorDetailForLog(error)}`);
+      if (options?.strict) throw error;
       return null;
     }
   }
 
-  async getLinks(slug: string, episode: number, lang = 'SUB', signal?: AbortSignal): Promise<DownloadLink[]> {
+  async getDetails(slug: string, options?: ProviderReadOptions): Promise<AnimeDetails | null> {
+    try {
+      const { raw, ajax } = await this.readAnimePage(slug);
+      const episodeThumbnails: Record<number, string> = {};
+      if (!ajax) return mapJkDetails(raw, slug, { episodes: [], episodeThumbnails });
+      const first = await this.readEpisodePage(ajax, 1).catch((error: unknown) => {
+        if (options?.strict) throw error;
+        this.logger.warn(`jkanime details: sin conteo de episodios. ${errorDetailForLog(error)}`);
+        return null;
+      });
+      if (!first) return mapJkDetails(raw, slug, { episodes: [], episodeThumbnails });
+
+      const end = Math.min(first.lastPage ?? 1, JK_EPISODE_PAGES_MAX);
+      let deferredError: ProviderRequestError | undefined;
+      const pages = await mapEpisodePages(2, end, (page) => {
+        if (deferredError) return Promise.resolve(null);
+        return this.readEpisodePage(ajax, page).catch((error: unknown) => {
+          if (error instanceof ProviderRequestError && error.failure.retryAt) deferredError = error;
+          return null;
+        });
+      });
+      if (options?.strict && deferredError) throw deferredError;
+      const publishedEpisodes = new Set(first.episodes);
+      for (const page of [first, ...pages]) {
+        if (!page) continue;
+        for (const episode of page.episodes) publishedEpisodes.add(episode);
+        Object.assign(episodeThumbnails, page.thumbnails);
+      }
+      const extraCount = [...publishedEpisodes].filter((ep) => !Number.isInteger(ep)).length;
+      const hasAllPages = first.lastPage === end && pages.every((page) => page !== null && page.episodes.length > 0);
+      const episodes =
+        !hasAllPages && first.total !== null && publishedEpisodes.size < first.total
+          ? [...new Set([...Array.from({ length: first.total - extraCount }, (_, i) => i + 1), ...publishedEpisodes])]
+          : [...publishedEpisodes];
+      episodes.sort((a, b) => a - b);
+      return mapJkDetails(raw, slug, { episodes, episodeThumbnails });
+    } catch (error) {
+      this.logger.error(`jkanime details: ${errorDetailForLog(error)}`);
+      if (options?.strict) throw error;
+      return null;
+    }
+  }
+
+  async getLinks(
+    slug: string,
+    episode: number,
+    lang = 'SUB',
+    signal?: AbortSignal,
+    options?: ProviderReadOptions,
+  ): Promise<DownloadLink[]> {
     if (lang !== 'SUB' || !isEpisodeNumber(episode) || episode <= 0) return [];
     try {
       const { data } = await this.http.get(jkEpisodePageUrl(slug, episode), { signal });
       const servers = extractJkServersArray(data, slug, episode, this.logger);
-      if (!servers) return [];
-      return mapJkDownloadLinks(servers, { slug, episode, logger: this.logger });
-    } catch (error: unknown) {
-      if (
-        error instanceof Error &&
-        (error.name === 'CanceledError' ||
-          error.name === 'AbortError' ||
-          (error as { code?: string }).code === 'ERR_CANCELED')
-      ) {
+      if (!servers) {
+        if (options?.strict) throw unreadable();
         return [];
       }
+      return mapJkDownloadLinks(servers, { slug, episode, logger: this.logger });
+    } catch (error: unknown) {
+      if (isProviderCancellation(error)) return [];
       this.logger.error(`jkanime links: ${errorDetailForLog(error)}`);
+      if (options?.strict) throw error;
       return [];
     }
   }
 
-  async getFiltersData(force = false): Promise<CatalogFiltersData> {
+  async getFiltersData(force = false, options?: ProviderReadOptions): Promise<CatalogFiltersData> {
     try {
       return await this.filtersCache.read('directory', force, async () => {
         const { data } = await this.http.get(jkDirectoryUrl());
-        return mapJkFiltersData(parseJkFilterOptions(cheerio.load(data), this.logger));
+        const raw = parseJkFilterOptions(cheerio.load(data), this.logger);
+        if (!Object.values(raw).some((values) => values.some((option) => option.value))) {
+          throw unreadable();
+        }
+        return mapJkFiltersData(raw);
       });
     } catch (error) {
       this.logger.error(`jkanime filters: ${errorDetailForLog(error)}`);
+      if (options?.strict) throw error;
       return { genres: [], categories: [], years: [], statuses: [], orders: [] };
     }
   }

@@ -22,6 +22,8 @@ import {
 } from '@/renderer/utils/schedule';
 import { PageHeader } from '@/renderer/components/ui/PageHeader';
 import { ErrorState } from '@/renderer/components/ui/ErrorState';
+import { useProviderNotice } from '@/renderer/utils/providerNotice';
+import { providerFailureCopy, readProviderFailure } from '@/types/providerFailure';
 import { EmptyState } from '@/renderer/components/ui/EmptyState';
 import { ScheduleSkeleton } from '@/renderer/components/anime/PosterGridSkeleton';
 import { ScheduleAgendaRow } from '@/renderer/views/schedule/components/ScheduleAgendaRow';
@@ -51,7 +53,8 @@ export function ScheduleView({ isActive }: { isActive?: boolean }) {
   const { openAnime, navigateToCatalog } = useAppNavigation();
   const queryClient = useQueryClient();
 
-  const { data, isLoading, isError, refetch, refresh } = useSchedule();
+  const { data, isLoading, isError, error, refetch, refresh } = useSchedule();
+  const notice = useProviderNotice(dataProvider, error);
   const {
     ref: refreshIconRef,
     busy: refreshBusy,
@@ -112,9 +115,9 @@ export function ScheduleView({ isActive }: { isActive?: boolean }) {
   );
 
   const isEmpty = entries.length === 0;
-  const checkConnectivity = !isLoading && isEmpty;
+  const checkConnectivity = !isLoading && isEmpty && (!notice.failure || notice.failure.kind === 'connection');
   const { data: isOnline, isLoading: isCheckingConnectivity } = useConnectivityStatus(checkConnectivity);
-  const showOfflineEmpty = shouldShowOfflineEmpty(entries.length, isOnline);
+  const showOfflineEmpty = checkConnectivity && shouldShowOfflineEmpty(entries.length, isOnline);
 
   return (
     <div className="empty-state-page flex flex-col h-full">
@@ -151,10 +154,11 @@ export function ScheduleView({ isActive }: { isActive?: boolean }) {
             actionLabel="Reintentar"
             onAction={() => refetch()}
           />
-        ) : isEmpty && isError ? (
+        ) : isEmpty && (isError || notice.retrySeconds > 0) ? (
           <ErrorState
-            title="No se pudo cargar el horario"
-            description={`No se pudo consultar la programación de ${providerName}.`}
+            title={notice.title ?? 'No se pudo cargar el horario'}
+            description={notice.description ?? `No se pudo consultar la programación de ${providerName}.`}
+            retrySeconds={notice.retrySeconds}
             onRetry={() => refetch()}
           />
         ) : isEmpty ? (
@@ -188,14 +192,21 @@ export function ScheduleView({ isActive }: { isActive?: boolean }) {
                     type="button"
                     aria-label="Actualizar programación"
                     aria-busy={refreshBusy}
-                    disabled={refreshBusy || providerId !== dataProvider}
+                    disabled={refreshBusy || providerId !== dataProvider || notice.retrySeconds > 0}
                     onClick={async () => {
                       try {
                         await runRefresh(refresh);
-                      } catch {
-                        toast.error('No se pudo actualizar la programación. Inténtalo de nuevo.', {
-                          id: 'schedule-refresh',
-                        });
+                      } catch (error) {
+                        const failure = readProviderFailure(error);
+                        if (failure?.retryAt) return;
+                        toast.error(
+                          failure
+                            ? providerFailureCopy(failure).title
+                            : 'No se pudo actualizar la programación. Inténtalo de nuevo.',
+                          {
+                            id: 'schedule-refresh',
+                          },
+                        );
                       }
                     }}
                     className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors after:absolute after:-inset-1.5 hover:bg-secondary/50 hover:text-foreground disabled:cursor-default disabled:opacity-50"
@@ -205,6 +216,14 @@ export function ScheduleView({ isActive }: { isActive?: boolean }) {
                 </span>
               </AppTooltip>
             </div>
+            {(notice.retrySeconds > 0 || (isError && notice.failure)) && (
+              <ErrorState
+                compact
+                title={notice.title}
+                description={notice.description}
+                retrySeconds={notice.retrySeconds}
+              />
+            )}
 
             {dayEntries.length === 0 ? (
               <EmptyState

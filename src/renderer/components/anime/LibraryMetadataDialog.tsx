@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { Dialog } from '@/renderer/components/Dialog';
 import { useApplyLibraryMetadata, useLibraryMetadataPreview } from '@/renderer/hooks/useQueries';
 import type { LibraryMetadataRequest } from '@/types/library';
+import { providerWaitText, useProviderNotice } from '@/renderer/utils/providerNotice';
 import { PosterImage } from './PosterImage';
 import { AnimeMetadataLine } from './AnimeMetadataLine';
 import { AnimeBannerPreview } from './AnimeBannerPreview';
@@ -35,6 +36,7 @@ export function LibraryMetadataDialog({
   }, [scope]);
   const [session, setSession] = useState(0);
   const preview = useLibraryMetadataPreview(request, session);
+  const notice = useProviderNotice(request.providerId, preview.error);
   const apply = useApplyLibraryMetadata();
   const [error, setError] = useState('');
   const proposed = preview.data?.proposed;
@@ -80,9 +82,16 @@ export function LibraryMetadataDialog({
             Consultando la ficha y AniList…
           </p>
         ) : preview.isError ? (
-          <p role="alert" className="text-sm text-destructive-fg">
-            {preview.error.message}
-          </p>
+          <div className="space-y-1 text-sm">
+            <p role="alert" className={notice.retrySeconds > 0 ? 'font-medium text-foreground' : 'text-destructive-fg'}>
+              {notice.title ?? preview.error.message}
+            </p>
+            {notice.retrySeconds > 0 && (
+              <p className="text-muted-foreground tabular-nums">
+                Tiempo restante: {providerWaitText(notice.retrySeconds)}
+              </p>
+            )}
+          </div>
         ) : (
           proposed && (
             <>
@@ -141,8 +150,8 @@ export function LibraryMetadataDialog({
         {(preview.isError || error) && (
           <button
             type="button"
-            disabled={apply.isPending || preview.isFetching}
-            className="min-h-11 rounded-lg bg-secondary px-4 text-[13px] font-medium"
+            disabled={apply.isPending || preview.isFetching || notice.retrySeconds > 0}
+            className="min-h-11 rounded-lg bg-secondary px-4 text-[13px] font-medium disabled:text-muted-foreground"
             onClick={() => {
               setError('');
               setSession((value) => value + 1);

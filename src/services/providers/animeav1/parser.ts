@@ -34,7 +34,6 @@ const REGEX = {
   START_DATE: /startDate:"(\d{4})-(\d{2})/,
   CATEGORY_NAME: /category:\{[^}]+name:"([^"]+)"/,
   SCORE_VOTES: /score:([\d.]+),votes:(\d+)/,
-  SERVER_URL: /\{server:"([^"]+)",url:"([^"]+)"\}/g,
   QUOTED_TITLE: /title:"((?:[^"\\]|\\.)*)"/,
   SYNOPSIS: /synopsis:"((?:[^"\\]|\\.)*?)"/,
 };
@@ -334,11 +333,14 @@ export interface Av1DetailsRaw {
   votes: number;
 }
 
-export function parseAv1Details(html: string, slug: string): Av1DetailsRaw {
+export function parseAv1Details(html: string, slug: string): Av1DetailsRaw | null {
   const $ = cheerio.load(html);
   // Ficha estructurada primero; si falta, se usan regex sobre todo el HTML.
   const mediaStr = extractMediaBlock(html);
   const scope = mediaStr || html;
+  const idM = scope.match(REGEX.DETAILS_ID) || html.match(REGEX.DETAILS_ID);
+  const heading = $('h1').first().text().trim().toLowerCase();
+  if (!idM && !mediaStr && !$('.entry p').length && heading !== humanizeSlug(slug).toLowerCase()) return null;
 
   let mediaTitle = '';
   let mediaSynopsis = '';
@@ -355,7 +357,6 @@ export function parseAv1Details(html: string, slug: string): Av1DetailsRaw {
     // Título/sinopsis caen al fallback HTML.
   }
 
-  const idM = scope.match(REGEX.DETAILS_ID) || html.match(REGEX.DETAILS_ID);
   const id = idM ? idM[1] : '0';
 
   const episodes: number[] = [];
@@ -519,37 +520,57 @@ export interface Av1LinkRaw {
 }
 
 export function parseAv1AvailabilityEntries(html: string, lang: string): Av1LinkRaw[] | null {
-  let recognized = false;
-  for (const section of ['embeds', 'downloads']) {
-    if (!html.includes(`${section}:{`)) continue;
-    const body = extractBalancedBlock(html, `${section}:{`, '{', '}');
-    if (body === null) return null;
-    for (const language of ['SUB', 'DUB']) {
-      if (!body.includes(`${language}:[`)) continue;
-      if (extractBalancedBlock(body, `${language}:[`, '[', ']') === null) return null;
-      recognized = true;
-    }
-  }
-  return recognized ? parseAv1LinkEntries(html, lang) : null;
+  return readAv1LinkEntries(html, lang, true);
 }
 
 export function parseAv1LinkEntries(html: string, lang: string): Av1LinkRaw[] {
-  const out: Av1LinkRaw[] = [];
-  // Secciones `embeds:{...}` y `downloads:{...}` por balanceo: el orden
-  // de SUB/DUB dentro no importa.
-  for (const section of ['embeds', 'downloads']) {
-    const sectionInner = extractBalancedBlock(html, `${section}:{`, '{', '}');
-    if (sectionInner === null) continue;
-    const subContent = extractBalancedBlock(sectionInner, `${lang}:[`, '[', ']');
-    if (subContent === null || !subContent) continue;
+  return readAv1LinkEntries(html, lang, false) ?? [];
+}
 
-    const serverUrlRegex = new RegExp(REGEX.SERVER_URL.source, 'g');
-    let sm: RegExpExecArray | null;
-    while ((sm = serverUrlRegex.exec(subContent)) !== null) {
-      out.push({ server: sm[1].trim(), url: String(sm[2] || '').trim() });
+function readAv1LinkEntries(html: string, lang: string, strict: boolean): Av1LinkRaw[] | null {
+  const entries: Av1LinkRaw[] = [];
+  let recognized = false;
+  let malformed = false;
+  for (const section of ['embeds', 'downloads']) {
+    if (!html.includes(`${section}:{`)) continue;
+    const body = extractBalancedBlock(html, `${section}:{`, '{', '}');
+    if (body === null) {
+      malformed = true;
+      continue;
+    }
+    for (const language of ['SUB', 'DUB']) {
+      const marker = body.match(new RegExp(`\\b${language}\\s*:\\s*\\[`))?.[0];
+      if (!marker) {
+        if (language === lang && new RegExp(`\\b${language}\\s*:`).test(body)) malformed = true;
+        continue;
+      }
+      const content = extractBalancedBlock(body, marker, '[', ']');
+      if (content === null) {
+        malformed = true;
+        continue;
+      }
+      recognized = true;
+      if (language !== lang) continue;
+      for (const entry of splitTopLevelItems(content)) {
+        const object = extractBalancedBlock(entry, '{', '{', '}');
+        const fields = object === null ? [] : splitTopLevelItems(object);
+        const server = readAv1LinkField(fields, 'server');
+        const url = readAv1LinkField(fields, 'url');
+        if (server && url !== undefined) entries.push({ server, url });
+        else malformed = true;
+      }
     }
   }
-  return out;
+  return strict && (!recognized || (malformed && !entries.some((entry) => entry.url))) ? null : entries;
+}
+
+function readAv1LinkField(fields: string[], name: string): string | undefined {
+  const pattern = new RegExp(`^${name}\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"$`);
+  for (const field of fields) {
+    const match = field.match(pattern);
+    if (match) return unescapeSvelteString(match[1]);
+  }
+  return undefined;
 }
 
 export interface Av1FiltersRaw {

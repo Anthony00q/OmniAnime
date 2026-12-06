@@ -4,6 +4,7 @@ import { extractBalancedBlock, extractBalancedObjects } from '../../../utils/scr
 import type { ScopedLogger } from '../../logging/AppLogger';
 import { errorDetailForLog } from '../../../utils/logging/redactLog';
 import { JK_BASE_URL, jkImageUrl } from './client';
+import { ProviderRequestError } from '../ProviderRequestGuard';
 
 // `select[name]` del formulario de /directorio/ → cubo de filtros.
 // No usar la posición: el orden puede cambiar sin aviso.
@@ -129,7 +130,7 @@ export function collectJkHomeEpisodes($: ReturnType<typeof cheerio.load>, strict
     if (card) out.push({ ...card, kind: 'anime' });
   });
   if (strict && !out.length && (!panels.length || cards.length)) {
-    throw new Error('Portada de JkAnime no reconocida.');
+    throw new ProviderRequestError({ provider: 'jkanime', kind: 'unreadable' });
   }
   return out;
 }
@@ -271,19 +272,21 @@ export interface JkCatalogEntries {
   recovered: boolean;
 }
 
-export function extractJkAnimesEntries(data: string, logger: ScopedLogger): JkCatalogEntries {
-  const match = data.match(/var animes = (\{.*?\});/);
-  if (!match) return { entries: [], recovered: false };
+export function extractJkAnimesEntries(data: string, logger: ScopedLogger): JkCatalogEntries | null {
+  const marker = data.match(/\bvar\s+animes\s*=\s*\{/);
+  if (!marker) return null;
+  const payload = extractBalancedBlock(data, marker[0], '{', '}');
+  if (payload === null) return null;
   try {
-    const parsed: unknown = JSON.parse(match[1]);
+    const parsed: unknown = JSON.parse(`{${payload}}`);
     const rows = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>).data : undefined;
-    return { entries: Array.isArray(rows) ? rows : [], recovered: false };
+    return Array.isArray(rows) ? { entries: rows, recovered: false } : null;
   } catch {
     logger.warn('jkanime catalog: payload var animes ilegible, reintentando por entradas.');
   }
   try {
-    const inner = extractBalancedBlock(data, '"data":', '[', ']');
-    if (inner === null) return { entries: [], recovered: true };
+    const inner = extractBalancedBlock(payload, '"data":', '[', ']');
+    if (inner === null) return null;
     const recovered: unknown[] = [];
     for (const entry of extractBalancedObjects(inner)) {
       try {
@@ -292,10 +295,10 @@ export function extractJkAnimesEntries(data: string, logger: ScopedLogger): JkCa
         logger.warn('jkanime catalog: entrada de anime corrupta descartada.');
       }
     }
-    return { entries: recovered, recovered: true };
+    return recovered.length > 0 || !inner.trim() ? { entries: recovered, recovered: true } : null;
   } catch (error) {
     logger.error(`jkanime catalog: ${errorDetailForLog(error)}`);
-    return { entries: [], recovered: true };
+    return null;
   }
 }
 
@@ -326,7 +329,7 @@ export function extractJkServersArray(
         logger.debug(`jkanime links ${slug}/${episode}: entrada de servidor corrupta descartada.`);
       }
     }
-    return recovered;
+    return recovered.length || !inner.trim() ? recovered : null;
   } catch (error) {
     logger.error(`jkanime links: ${errorDetailForLog(error)}`);
     return null;

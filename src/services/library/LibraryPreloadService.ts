@@ -29,6 +29,7 @@ export interface LibraryPreloadProviderPort {
   id: string;
   search(query: string): Promise<AnimeSearchResult[]>;
   getDetails(slug: string): Promise<AnimeDetails | null>;
+  getMetadata?(slug: string): Promise<AnimeDetails | null>;
 }
 
 export interface LibraryPreloadServiceOptions {
@@ -379,7 +380,10 @@ export class LibraryPreloadService {
 
           let details: AnimeDetails | null = null;
           try {
-            details = await matchingProvider.getDetails(String(best.slug || ''));
+            const slug = String(best.slug || '');
+            details = matchingProvider.getMetadata
+              ? await matchingProvider.getMetadata(slug)
+              : await matchingProvider.getDetails(slug);
           } catch (error) {
             this.options.log(
               `No se pudieron obtener detalles de ${String(best.slug || '')}: ${safeErrorMessage(error)}`,

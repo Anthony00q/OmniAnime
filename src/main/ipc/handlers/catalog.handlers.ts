@@ -2,6 +2,7 @@ import { dialog } from 'electron';
 import { isEpisodeNumber } from '../../../utils/episodeNumber';
 import { EPISODE_AVAILABILITY_CONCURRENCY } from '../../../utils/episodeAvailabilityScan';
 import { handleIpc } from '../ipcGuard';
+import { providerFailureResponse } from '../providerFailure';
 import axios from 'axios';
 import { ok, fail } from '../../../types/api';
 import { USER_AGENT } from '../../../utils/windowUtils';
@@ -28,6 +29,10 @@ export function registerCatalogHandlers({
       providerGateway.getProvider(key.toLowerCase()) ??
       providerGateway.activeProvider
     );
+  };
+  const okWithCooldown = <T>(data: T, provider: ReturnType<typeof resolveProvider>) => {
+    const providerNotice = provider.getCooldown?.();
+    return providerNotice ? { ...ok(data), providerNotice } : ok(data);
   };
   handleIpc('get-image-base64', async (_, url: string) => {
     try {
@@ -111,20 +116,25 @@ export function registerCatalogHandlers({
         const force = typeof payload === 'boolean' ? payload : !!payload?.force;
         const providerId =
           payload && typeof payload === 'object' && typeof payload.provider === 'string' ? payload.provider : undefined;
-        return ok(await homeFeedService.getHomeFeed('anime', 30, force, providerId));
+        const provider = resolveProvider(providerId);
+        return okWithCooldown(await homeFeedService.getHomeFeed('anime', 30, force, provider.id), provider);
       } catch (error) {
         writeGlobalLog(`Home error: ${safeErrorMessage(error)}`);
-        return ok(null);
+        return providerFailureResponse(error) ?? ok(null);
       }
     },
   );
 
   handleIpc('get-schedule', async (_, payload?: { force?: boolean; provider?: string }) => {
     try {
-      return ok(await scheduleService.getSchedule(!!payload?.force, payload?.provider));
+      const provider = resolveProvider(payload?.provider);
+      return okWithCooldown(
+        await scheduleService.getSchedule(!!payload?.force, provider.id, { strict: true }),
+        provider,
+      );
     } catch (error) {
       writeGlobalLog(`Schedule error: ${safeErrorMessage(error)}`);
-      return ok(null);
+      return providerFailureResponse(error) ?? ok(null);
     }
   });
 
@@ -140,8 +150,8 @@ export function registerCatalogHandlers({
             status: catalogFilters?.status || '',
             category: catalogFilters?.category || '',
             order: catalogFilters?.order ?? '',
-            minYear: catalogFilters?.minYear || null,
-            maxYear: catalogFilters?.maxYear || null,
+            minYear: catalogFilters?.minYear || undefined,
+            maxYear: catalogFilters?.maxYear || undefined,
             year: catalogFilters?.year || '',
             letter: catalogFilters?.letter || '',
             demographic: catalogFilters?.demographic || '',
@@ -150,11 +160,12 @@ export function registerCatalogHandlers({
             orderDir: catalogFilters?.orderDir ?? '',
           },
           force,
+          { strict: true },
         ),
       );
     } catch (error) {
       writeGlobalLog(`Catalog error: ${safeErrorMessage(error)}`);
-      return ok([]);
+      return providerFailureResponse(error) ?? fail('CATALOG_FAILED', 'No se pudo cargar el catálogo del proveedor.');
     }
   });
 
@@ -163,10 +174,13 @@ export function registerCatalogHandlers({
       const force = typeof payload === 'boolean' ? payload : !!payload?.force;
       const providerId =
         payload && typeof payload === 'object' && typeof payload.provider === 'string' ? payload.provider : undefined;
-      return ok(await resolveProvider(providerId).getFiltersData(force));
+      return ok(await resolveProvider(providerId).getFiltersData(force, { strict: true }));
     } catch (error) {
       writeGlobalLog(`Filters error: ${safeErrorMessage(error)}`);
-      return ok({ categories: [], genres: [], years: [] });
+      return (
+        providerFailureResponse(error) ??
+        fail('CATALOG_FILTERS_FAILED', 'No se pudieron cargar los filtros del proveedor.')
+      );
     }
   });
 
@@ -179,7 +193,9 @@ export function registerCatalogHandlers({
         const provider = resolveProvider(providerId);
         const slug = parseProviderAnimeUrl(query.trim(), provider.id);
         if (!slug) return fail('SEARCH_INVALID_URL', 'Pega una URL de ficha del proveedor elegido.');
-        const details = await provider.getDetails(slug);
+        const details = provider.getMetadata
+          ? await provider.getMetadata(slug, false, { strict: true })
+          : await provider.getDetails(slug, { strict: true });
         if (!details) return fail('SEARCH_FAILED', 'No se pudo consultar la ficha del proveedor.');
         return ok([
           {
@@ -195,7 +211,10 @@ export function registerCatalogHandlers({
       return ok(await resolveProvider(providerId).search(query, { strict: true }));
     } catch (error) {
       writeGlobalLog(`Search error: ${safeErrorMessage(error)}`);
-      return fail('SEARCH_FAILED', 'No se pudo consultar el proveedor. Inténtalo de nuevo.');
+      return (
+        providerFailureResponse(error) ??
+        fail('SEARCH_FAILED', 'No se pudo consultar el proveedor. Inténtalo de nuevo.')
+      );
     }
   });
 
@@ -208,11 +227,8 @@ export function registerCatalogHandlers({
           : undefined;
       return ok(await getAnimeDetailsBySlug(slug, providerId as 'animeav1' | 'jkanime' | undefined));
     } catch (error: unknown) {
-      const message = safeErrorMessage(error);
-      writeGlobalLog(
-        `get-details handler error (${String((payload as { slug?: string })?.slug ?? payload)}): ${message}`,
-      );
-      return ok(null);
+      writeGlobalLog(`get-details handler error: ${safeErrorMessage(error)}`);
+      return providerFailureResponse(error) ?? ok(null);
     }
   });
 
@@ -224,10 +240,12 @@ export function registerCatalogHandlers({
         if (!slug) return ok({});
         const provider = resolveProvider(payload?.provider);
         if (!(provider instanceof JkAnimeProvider)) return ok({});
-        return ok(await provider.getEpisodeThumbs(slug, Number(payload?.fromEp), Number(payload?.toEp)));
+        return ok(
+          await provider.getEpisodeThumbs(slug, Number(payload?.fromEp), Number(payload?.toEp), { strict: true }),
+        );
       } catch (error: unknown) {
         writeGlobalLog(`get-episode-thumbs handler error: ${safeErrorMessage(error)}`);
-        return ok({});
+        return providerFailureResponse(error) ?? ok({});
       }
     },
   );
@@ -279,12 +297,21 @@ export function registerCatalogHandlers({
       sender.once('destroyed', abort);
       try {
         const result: Record<number, EpisodeAvailability> = {};
-        await Promise.all(
+        const outcomes = await Promise.allSettled(
           episodes.map(async (ep) => {
-            result[ep] = await provider.getEpisodeAvailability!(payload.slug!, ep, 'DUB', run.controller.signal);
+            result[ep] = await provider.getEpisodeAvailability!(payload.slug!, ep, 'DUB', run.controller.signal, {
+              strict: true,
+            });
           }),
         );
-        return ok(run.controller.signal.aborted ? null : result);
+        if (run.controller.signal.aborted) return ok(null);
+        const failed = outcomes.find((outcome) => outcome.status === 'rejected');
+        if (failed) {
+          const response = providerFailureResponse(failed.reason);
+          if (response) return response;
+          throw failed.reason;
+        }
+        return ok(result);
       } finally {
         sender.removeListener('destroyed', abort);
         runs.delete(payload.requestId);

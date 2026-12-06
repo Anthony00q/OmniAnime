@@ -15,7 +15,7 @@ import { normalizeDisplayAnimeTitle } from '../../utils/titleUtils';
 interface MetadataOptions {
   assetService: LibraryAssetService;
   getAllowedBaseDirs: () => string[];
-  getDetails: (slug: string, providerId: string) => Promise<LibraryAnimeDetails | null>;
+  getDetails: (slug: string, providerId: string, force?: boolean) => Promise<LibraryAnimeDetails | null>;
   getActiveProviderId?: () => string;
   resolveAniListMeta: (input: AniListBannerInput) => Promise<AniListBannerResult | null>;
   mutate: <T>(paths: string[], action: () => Promise<T>) => Promise<T>;
@@ -89,7 +89,7 @@ export class LibraryMetadataService {
     if (request.refresh && current?.slug !== request.slug) {
       throw new Error('El vínculo de la carpeta cambió. Vuelve a abrir la revisión.');
     }
-    const details = await this.options.getDetails(request.slug, request.providerId);
+    const details = await this.options.getDetails(request.slug, request.providerId, request.refresh === true);
     if (!details?.title) throw new Error('No se pudo consultar la ficha. El vínculo actual no ha cambiado.');
     const warnings: string[] = [];
     let anilist: AniListBannerResult | null = null;

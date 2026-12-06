@@ -1,4 +1,5 @@
 import type { DownloadLink } from '../../types/anime';
+import { ProviderRequestError } from '../providers/ProviderRequestGuard';
 import type { DownloadProvider, ProviderDownloadLink, QueueItem } from '../../types/queue';
 import {
   effectiveServerOrder,
@@ -8,7 +9,13 @@ import {
 } from '../../utils/serverUtils';
 
 export interface EpisodeLinksProviderPort {
-  getLinks(slug: string, episode: number, lang?: string, signal?: AbortSignal): Promise<DownloadLink[]>;
+  getLinks(
+    slug: string,
+    episode: number,
+    lang?: string,
+    signal?: AbortSignal,
+    options?: { strict?: boolean },
+  ): Promise<DownloadLink[]>;
 }
 
 export interface EpisodeLinksServerOrderSettings {
@@ -56,7 +63,10 @@ export class EpisodeLinksService {
     const providerLinks: ProviderDownloadLink[] = [];
     const dedupe = new Set<string>();
     const allowedServers = new Set(this.getAllowedServersForProvider(targetProviderId, order));
-    const rows = await provider.getLinks(slug, ep, lang, signal).catch(() => []);
+    const rows = await provider.getLinks(slug, ep, lang, signal, { strict: true }).catch((error: unknown) => {
+      if (error instanceof ProviderRequestError && !signal?.aborted) throw error;
+      return [];
+    });
     if (signal?.aborted) return [];
 
     for (const l of rows) {

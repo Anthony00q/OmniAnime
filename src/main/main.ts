@@ -197,10 +197,18 @@ const preloadedData: PreloadedData = {
   libraryMeta: null,
 };
 
-async function getAnimeDetailsBySlug(slug: string, providerId?: string | null): Promise<DownloadAnimeDetails | null> {
+async function getAnimeDetailsBySlug(
+  slug: string,
+  providerId?: string | null,
+  mode: 'details' | 'metadata' = 'details',
+  force = false,
+): Promise<DownloadAnimeDetails | null> {
   const provider = (providerId ? providerManager.getProvider(providerId) : undefined) ?? providerGateway.activeProvider;
   if (!provider) return null;
-  const details = await provider.getDetails(slug);
+  const details =
+    mode === 'metadata' && provider.getMetadata
+      ? await provider.getMetadata(slug, force, { strict: true })
+      : await provider.getDetails(slug, { strict: true });
   if (!details) return null;
   return {
     ...details,
@@ -321,7 +329,7 @@ const libraryFileService = new LibraryFileService({
     return settings.outputDirs || [settings.defaultOutputDir];
   },
   queueOwnsFolder: (folderPath) => queueProcessor.isFolderInUse(folderPath),
-  getAnimeDetails: (slug, providerId) => getAnimeDetailsBySlug(slug, providerId),
+  getAnimeDetails: (slug, providerId) => getAnimeDetailsBySlug(slug, providerId, 'metadata'),
   getActiveProviderId: () => providerGateway.activeProviderIdName,
   getAniListLinkId: (providerId, slug) => database.getAniLink(providerId, slug)?.anilistId ?? null,
   resolveAniListMeta: (input) => resolveAniListWithLink(input, database),
@@ -371,7 +379,7 @@ const libraryMetadataService = new LibraryMetadataService({
     const settings = SettingsManager.get();
     return settings.outputDirs || [settings.defaultOutputDir];
   },
-  getDetails: (slug, providerId) => getAnimeDetailsBySlug(slug, providerId),
+  getDetails: (slug, providerId, force) => getAnimeDetailsBySlug(slug, providerId, 'metadata', force),
   getActiveProviderId: () => providerGateway.activeProviderIdName,
   getAniListLinkId: (providerId, slug) => database.getAniLink(providerId, slug)?.anilistId ?? null,
   commitAniListLink: (providerId, slug, anilistId) => {
@@ -598,7 +606,7 @@ const queueEnqueueService = new QueueEnqueueService({
     return libraryMutationService.reserveDownload(folderPath);
   },
   folderCleanup: libraryFolderCleanup,
-  getAnimeDetails: (slug, providerId) => getAnimeDetailsBySlug(slug, providerId),
+  getAnimeDetails: (slug, providerId) => getAnimeDetailsBySlug(slug, providerId, 'metadata'),
   getActiveProviderId: () => providerGateway.activeProviderIdName,
   getOutputDirs: () => {
     const settings = SettingsManager.get();

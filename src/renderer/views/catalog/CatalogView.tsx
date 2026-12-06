@@ -19,6 +19,7 @@ import { PosterGridSkeleton } from '@/renderer/components/anime/PosterGridSkelet
 import { PageHeader } from '@/renderer/components/ui/PageHeader';
 import { SearchField } from '@/renderer/components/ui/SearchField';
 import { ErrorState } from '@/renderer/components/ui/ErrorState';
+import { useProviderNotice } from '@/renderer/utils/providerNotice';
 import {
   createDefaultCatalogFilters,
   resolveFilterChipLabel,
@@ -77,19 +78,24 @@ export function CatalogView() {
 
   const { activeFilters, setActiveFilters, searchInput, setSearchInput } = useCatalogFilters(providerId);
 
-  const { data: filterData } = useFiltersData();
+  const { data: filterData, isError: isFiltersError, error: filtersError, refetch: refetchFilters } = useFiltersData();
+  const filterNotice = useProviderNotice(dataProvider, filtersError);
 
   const {
     data,
     isLoading,
     isError,
+    error,
     refetch,
     isFetching,
     isPlaceholderData,
     isFetchingNextPage,
+    isFetchNextPageError,
     hasNextPage,
     fetchNextPage,
   } = useCatalog(activeFilters);
+  const notice = useProviderNotice(dataProvider, error);
+  const providerWaiting = notice.retrySeconds > 0;
 
   const pages = data?.pages;
   const items = useMemo(() => dedupeCatalogPages(pages ?? []), [pages]);
@@ -102,9 +108,10 @@ export function CatalogView() {
     memory: catalogStaggerMemory,
   });
   const providerName = providerId === 'jkanime' ? 'JkAnime' : 'AnimeAV1';
-  const isCatalogEmpty = !isLoading && !isError && items.length === 0;
-  const { data: isOnline } = useConnectivityStatus(isCatalogEmpty);
-  const showOfflineEmpty = shouldShowOfflineEmpty(isError ? 1 : items.length, isOnline);
+  const checkConnectivity =
+    !isLoading && items.length === 0 && (!notice.failure || notice.failure.kind === 'connection');
+  const { data: isOnline } = useConnectivityStatus(checkConnectivity);
+  const showOfflineEmpty = checkConnectivity && shouldShowOfflineEmpty(items.length, isOnline);
 
   // Los sliders muestran el rango guardado del proveedor; sin guardado, el rango completo.
   const yearBounds = useMemo(
@@ -162,12 +169,19 @@ export function CatalogView() {
       scrollRafRef.current = window.requestAnimationFrame(() => {
         scrollRafRef.current = null;
         const { scrollTop, clientHeight, scrollHeight } = target;
-        if (scrollHeight - scrollTop <= clientHeight + 100 && hasNextPage && !isFetching && !isPlaceholderData) {
+        if (
+          scrollHeight - scrollTop <= clientHeight + 100 &&
+          hasNextPage &&
+          !isFetching &&
+          !isPlaceholderData &&
+          !isError &&
+          !providerWaiting
+        ) {
           void fetchNextPage({ cancelRefetch: false });
         }
       });
     },
-    [hasNextPage, isFetching, isPlaceholderData, fetchNextPage],
+    [hasNextPage, isFetching, isPlaceholderData, isError, providerWaiting, fetchNextPage],
   );
 
   useEffect(() => {
@@ -289,7 +303,7 @@ export function CatalogView() {
         </div>
       </PageHeader>
 
-      {filterData && (
+      {filterData ? (
         <div
           id="catalog-filters"
           className="catalog-filters-shell"
@@ -505,6 +519,17 @@ export function CatalogView() {
             </div>
           </div>
         </div>
+      ) : (
+        <div id="catalog-filters" hidden={!showFilters}>
+          {showFilters && isFiltersError && (
+            <ErrorState
+              title={filterNotice.title ?? 'No se pudieron cargar los filtros'}
+              description={filterNotice.description}
+              retrySeconds={filterNotice.retrySeconds}
+              onRetry={() => refetchFilters()}
+            />
+          )}
+        </div>
       )}
 
       <div
@@ -516,10 +541,11 @@ export function CatalogView() {
       >
         {isLoading ? (
           <PosterGridSkeleton count={12} />
-        ) : isError ? (
+        ) : (isError || notice.retrySeconds > 0) && items.length === 0 && !showOfflineEmpty ? (
           <ErrorState
-            title="No se pudo cargar el catálogo"
-            description={`No se pudieron obtener resultados de ${providerName}.`}
+            title={notice.title ?? 'No se pudo cargar el catálogo'}
+            description={notice.description ?? `No se pudieron obtener resultados de ${providerName}.`}
+            retrySeconds={notice.retrySeconds}
             onRetry={() => refetch()}
           />
         ) : (
@@ -571,7 +597,20 @@ export function CatalogView() {
               </PosterGrid>
             )}
 
-            {!hasNextPage && !isPlaceholderData && items.length > 0 && (
+            {(isError || notice.retrySeconds > 0) && !isFetching && items.length > 0 && (
+              <ErrorState
+                compact
+                title={
+                  notice.title ??
+                  (isFetchNextPageError ? 'No se pudieron cargar más resultados' : 'No se pudo actualizar el catálogo')
+                }
+                description={notice.description}
+                retrySeconds={notice.retrySeconds}
+                onRetry={() => (isFetchNextPageError ? fetchNextPage({ cancelRefetch: false }) : refetch())}
+              />
+            )}
+
+            {!hasNextPage && !isPlaceholderData && !isError && notice.retrySeconds === 0 && items.length > 0 && (
               <div className="flex items-center justify-center py-8 text-muted-foreground text-sm">
                 Has llegado al final del catálogo.
               </div>

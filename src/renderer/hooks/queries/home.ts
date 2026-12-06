@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { HomeEpisode, ScheduleData } from '@/types/anime';
 import { useDeferredProvider } from './internal';
-import { unwrap } from './unwrap';
+import { retryProviderQuery, unwrap } from './unwrap';
 
 export function useHomeData() {
   const provider = useDeferredProvider();
@@ -18,6 +18,7 @@ export function useHomeData() {
   const query = useQuery({
     queryKey: ['home', provider],
     queryFn: () => fetchHome(false),
+    retry: retryProviderQuery,
     staleTime: 4 * 60 * 1000,
   });
 
@@ -38,11 +39,14 @@ export function useSchedule() {
   const query = useQuery<ScheduleData>({
     queryKey: ['schedule', provider],
     queryFn: async () => {
-      const data = unwrap(await window.api.invoke('get-schedule', { force: false, provider })) as ScheduleData | null;
+      const data = unwrap<ScheduleData | null>(await window.api.invoke('get-schedule', { force: false, provider }), {
+        toast: false,
+      });
       if (!data) throw new Error('No se pudo cargar el horario');
       return data;
     },
     staleTime: 30 * 60 * 1000,
+    retry: retryProviderQuery,
   });
 
   const refresh = async () => {

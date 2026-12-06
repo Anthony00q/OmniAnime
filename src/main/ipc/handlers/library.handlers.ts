@@ -1,4 +1,5 @@
 import { handleIpc } from '../ipcGuard';
+import { providerFailureResponse } from '../providerFailure';
 import { fail, ok } from '../../../types/api';
 import { SettingsManager } from '../../../services/persistence/SettingsManager';
 import { isPathWithinAnyDirectory } from '../../../utils/security/pathSecurity';
@@ -158,7 +159,10 @@ export function registerLibraryHandlers({
         }
         return fail('RELINK_FOLDER_INVALID', 'La revisión no es válida.');
       } catch (error) {
-        return fail('RELINK_FOLDER_FAILED', safeErrorMessage(error) || 'No se pudo actualizar la carpeta.');
+        return (
+          providerFailureResponse(error) ??
+          fail('RELINK_FOLDER_FAILED', safeErrorMessage(error) || 'No se pudo actualizar la carpeta.')
+        );
       }
     },
   );
