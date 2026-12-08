@@ -1,5 +1,31 @@
 # Changelog
 
+## [1.3.8] - 2026-12-08
+
+### Catálogo
+
+- En **Detalles**, la lista y las miniaturas marcan los episodios que ya están guardados en la librería. El contador corresponde al idioma elegido.
+- **Inicio**, **Horarios**, Catálogo y Detalles indican el motivo cuando falla una consulta al proveedor y conservan el contenido que ya estaba visible. Si AnimeAV1 o JkAnime pide esperar, el aviso muestra cuánto falta para poder reintentar.
+- Si falla la carga de más resultados, Catálogo permite reintentar sin mostrar el aviso de fin del catálogo.
+- En JkAnime, la vista **Lista** de Detalles deja de solicitar miniaturas mientras se recorren los episodios.
+
+### Búsqueda
+
+- El buscador de **Inicio** muestra sugerencias desde el primer carácter en AnimeAV1 y JkAnime.
+- Al pulsar **Enter** sin elegir una sugerencia, la búsqueda continúa en Catálogo con el texto escrito. Si se selecciona una sugerencia con las flechas, Enter abre su ficha.
+
+### Descargas
+
+- Si el proveedor falla al buscar los enlaces de un episodio, la cola muestra el motivo en lugar de indicar que no hay servidores disponibles.
+
+### Librería
+
+- El **Escáner** y la revisión de metadatos indican el motivo si falla la consulta al proveedor y muestran el tiempo restante si hay que esperar antes de reintentar.
+
+### Interfaz
+
+- **Tab** y **Mayús+Tab** omiten el selector de proveedor de la barra lateral. El selector sigue disponible con un clic.
+
 ## [1.3.7] - 2026-11-29
 
 ### Descargas
