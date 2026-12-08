@@ -11,7 +11,7 @@ export function useSearchAnime(query: string, enabled: boolean, providerOverride
     queryKey: ['search', provider, query],
     queryFn: async () => unwrap(await window.api.invoke('search-anime', { query, provider }), { toast: false }),
     retry: false,
-    enabled: enabled && query.trim().length >= 3,
+    enabled: enabled && query.trim() !== '',
     staleTime: 30 * 1000,
   });
 }

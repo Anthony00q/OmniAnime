@@ -1,5 +1,5 @@
 import { RefreshCcw, Clock, Loader2, Clapperboard } from 'lucide-react';
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAtomValue } from 'jotai';
 import { useAtomCallback } from 'jotai/utils';
@@ -20,6 +20,7 @@ import { PageHeader } from '@/renderer/components/ui/PageHeader';
 import { SearchField } from '@/renderer/components/ui/SearchField';
 import { ErrorState } from '@/renderer/components/ui/ErrorState';
 import { useProviderNotice } from '@/renderer/utils/providerNotice';
+import type { AnimeSearchResult } from '@/types/anime';
 import { providerFailureCopy, readProviderFailure } from '@/types/providerFailure';
 import { EmptyState } from '@/renderer/components/ui/EmptyState';
 import { AppTooltip } from '@/renderer/components/ui/AppTooltip';
@@ -73,7 +74,7 @@ export function HomeView({ isActive }: { isActive?: boolean }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [showDropdown, setShowDropdown] = useState(false);
-  const [activeSearchIndex, setActiveSearchIndex] = useState(-1);
+  const [activeSearchSlug, setActiveSearchSlug] = useState<string | null>(null);
 
   const { data: items = [], isLoading, isError, error, refetch, refresh } = useHomeData();
   const notice = useProviderNotice(dataProvider, error);
@@ -103,15 +104,30 @@ export function HomeView({ isActive }: { isActive?: boolean }) {
   });
 
   const isProviderChanging = previousProviderRef.current !== providerId;
+  const searchText = searchQuery.trim();
+  const isCurrentSearch = !isProviderChanging && dataProvider === providerId && debouncedQuery === searchText;
 
   const {
-    data: searchResults = [],
+    data: searchData,
     isFetching: isSearching,
     isError: isSearchError,
     error: searchError,
     refetch: retrySearch,
-  } = useSearchAnime(debouncedQuery, !isProviderChanging && debouncedQuery.trim().length >= 3);
+  } = useSearchAnime(debouncedQuery, isCurrentSearch);
+  const searchResults: AnimeSearchResult[] = searchData ?? [];
   const searchNotice = useProviderNotice(dataProvider, searchError);
+  const visibleSearchQuery = isProviderChanging ? '' : searchQuery;
+  const dropdownOpen = showDropdown && isCurrentSearch && searchText !== '';
+  const activeSearchIndex =
+    dropdownOpen && !isSearching && activeSearchSlug !== null
+      ? searchResults.findIndex((item) => item.slug === activeSearchSlug)
+      : -1;
+  const activeSearchOptionId = activeSearchIndex >= 0 ? `home-search-option-${activeSearchIndex}` : undefined;
+
+  const closeSearchDropdown = useCallback(() => {
+    setShowDropdown(false);
+    setActiveSearchSlug(null);
+  }, []);
 
   useEffect(() => {
     const providerChanged = previousProviderRef.current !== providerId;
@@ -120,70 +136,76 @@ export function HomeView({ isActive }: { isActive?: boolean }) {
     if (isActive === false || providerChanged) {
       setSearchQuery('');
       setDebouncedQuery('');
-      setShowDropdown(false);
-      setActiveSearchIndex(-1);
+      closeSearchDropdown();
     }
-  }, [isActive, providerId]);
+  }, [closeSearchDropdown, isActive, providerId]);
 
   useEffect(() => {
-    const handler = setTimeout(() => setDebouncedQuery(searchQuery), 400);
+    const handler = setTimeout(() => setDebouncedQuery(searchText), 400);
     return () => clearTimeout(handler);
-  }, [searchQuery]);
+  }, [searchText]);
 
   useEffect(() => {
-    setActiveSearchIndex(-1);
-    if (debouncedQuery.trim().length >= 3) {
-      setShowDropdown(true);
-    } else {
-      setShowDropdown(false);
+    if (activeSearchOptionId) {
+      document.getElementById(activeSearchOptionId)?.scrollIntoView({ block: 'nearest' });
     }
-  }, [debouncedQuery]);
+  }, [activeSearchOptionId]);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       if (!(e.target as Element).closest('.search-container')) {
-        setShowDropdown(false);
+        closeSearchDropdown();
       }
     };
     document.addEventListener('click', handleClickOutside);
     return () => document.removeEventListener('click', handleClickOutside);
-  }, []);
+  }, [closeSearchDropdown]);
 
   const queryClient = useQueryClient();
 
   const handleSelectAnime = (slug: string) => {
     prefetchAnimeDetails(queryClient, providerId, slug);
     openAnime(slug);
-    setShowDropdown(false);
-    setActiveSearchIndex(-1);
+    closeSearchDropdown();
   };
 
-  const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Escape') {
-      setShowDropdown(false);
+  const handleSearchKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!(event.target instanceof HTMLInputElement) || event.nativeEvent.isComposing || event.keyCode === 229) return;
+
+    if (event.key === 'Escape' && showDropdown) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeSearchDropdown();
       return;
     }
 
-    if (!showDropdown || searchResults.length === 0) return;
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      if (event.repeat) return;
+      const selectedResult = searchResults[activeSearchIndex];
+      if (selectedResult) {
+        handleSelectAnime(selectedResult.slug);
+      } else if (!isProviderChanging && searchText) {
+        navigateToCatalog({ search: searchText });
+      }
+      return;
+    }
+
+    if (!dropdownOpen || isSearching || searchResults.length === 0) return;
 
     if (event.key === 'ArrowDown') {
       event.preventDefault();
-      setActiveSearchIndex((current) => (current + 1) % searchResults.length);
+      setActiveSearchSlug(searchResults[(activeSearchIndex + 1) % searchResults.length].slug);
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
-      setActiveSearchIndex((current) => (current <= 0 ? searchResults.length - 1 : current - 1));
-    } else if (event.key === 'Enter') {
-      event.preventDefault();
-      const selectedResult = searchResults[activeSearchIndex >= 0 ? activeSearchIndex : 0];
-      if (selectedResult?.slug) handleSelectAnime(selectedResult.slug);
+      setActiveSearchSlug(
+        searchResults[activeSearchIndex <= 0 ? searchResults.length - 1 : activeSearchIndex - 1].slug,
+      );
     }
   };
 
-  const visibleSearchQuery = isProviderChanging ? '' : searchQuery;
-  const dropdownOpen = !isProviderChanging && showDropdown && searchQuery.trim().length >= 3;
   const isHomeEmpty = !isLoading && items.length === 0;
-  const needConnectivity =
-    isHomeEmpty || (dropdownOpen && !isSearching && searchResults.length === 0 && debouncedQuery.trim().length >= 3);
+  const needConnectivity = isHomeEmpty || (dropdownOpen && !isSearching && searchResults.length === 0);
   const { data: isOnline } = useConnectivityStatus(needConnectivity);
   const showOfflineEmpty =
     (!notice.failure || notice.failure.kind === 'connection') && shouldShowOfflineEmpty(items.length, isOnline);
@@ -192,28 +214,34 @@ export function HomeView({ isActive }: { isActive?: boolean }) {
   return (
     <div className="empty-state-page flex flex-col h-full">
       <PageHeader layout="inline" title="Episodios recientes">
-        <div className="search-container relative z-50">
+        <div
+          className="search-container relative z-50"
+          onKeyDownCapture={handleSearchKeyDown}
+          onBlur={(event) => {
+            if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) closeSearchDropdown();
+          }}
+        >
           <SearchField
             value={visibleSearchQuery}
             placeholder="Busca un anime..."
             ariaLabel="Buscar un anime"
-            ariaControls="home-search-results"
+            ariaControls={dropdownOpen ? 'home-search-results' : undefined}
             ariaExpanded={dropdownOpen}
-            ariaActiveDescendant={activeSearchIndex >= 0 ? `home-search-option-${activeSearchIndex}` : undefined}
+            ariaActiveDescendant={activeSearchOptionId}
             role="combobox"
             ariaHasPopup="listbox"
             ariaAutoComplete="list"
             onChange={(v) => {
               setSearchQuery(v);
-              setShowDropdown(true);
+              setActiveSearchSlug(null);
+              setShowDropdown(v.trim() !== '');
             }}
-            onKeyDown={handleSearchKeyDown}
             onFocus={() => {
-              if (visibleSearchQuery.trim().length >= 3) setShowDropdown(true);
+              if (visibleSearchQuery.trim()) setShowDropdown(true);
             }}
             onClear={() => {
               setSearchQuery('');
-              setShowDropdown(false);
+              closeSearchDropdown();
             }}
           />
 
@@ -233,15 +261,16 @@ export function HomeView({ isActive }: { isActive?: boolean }) {
                 </div>
               ) : searchResults.length > 0 ? (
                 <div className="overflow-y-auto custom-scrollbar">
-                  {searchResults.map((item: any, idx: number) => (
+                  {searchResults.map((item, idx) => (
                     <button
                       key={item.slug || item.id || `search-result-${idx}`}
                       id={`home-search-option-${idx}`}
                       type="button"
                       role="option"
+                      tabIndex={-1}
                       aria-selected={activeSearchIndex === idx}
+                      onMouseDown={(event) => event.preventDefault()}
                       onClick={() => handleSelectAnime(item.slug)}
-                      onMouseEnter={() => setActiveSearchIndex(idx)}
                       className={`flex w-full items-center gap-4 border-b border-border/50 p-3 text-left transition-colors last:border-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/60 ${activeSearchIndex === idx ? 'bg-secondary/70' : 'hover:bg-secondary/50'}`}
                     >
                       <div className="h-16 w-12 shrink-0 overflow-hidden rounded bg-secondary">

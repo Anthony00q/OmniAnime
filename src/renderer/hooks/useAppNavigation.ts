@@ -2,7 +2,13 @@ import { useCallback, useLayoutEffect, useRef } from 'react';
 import { useLocation, useRouter } from '@tanstack/react-router';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { useAtomCallback } from 'jotai/utils';
-import { activeProviderAtom, pendingCatalogGenreAtom, selectedAnimeAtom } from '@/renderer/store/atoms';
+import {
+  activeProviderAtom,
+  catalogSnapshotsAtom,
+  pendingCatalogGenreAtom,
+  selectedAnimeAtom,
+} from '@/renderer/store/atoms';
+import { readCatalogSnapshot, writeCatalogSnapshot } from '@/renderer/utils/catalogFilters';
 import { viewIdFromPath, viewPath, type ViewId } from '@/renderer/utils/viewRoutes';
 import type { HistoryState } from '@tanstack/history';
 
@@ -19,7 +25,7 @@ declare module '@tanstack/history' {
 export interface AppNavigation {
   setView: (view: string) => void;
   openAnime: (slug: string) => void;
-  navigateToCatalog: (genre?: string) => void;
+  navigateToCatalog: (options?: { genre?: string; search?: string }) => void;
   setSettingsTab: (tab: string) => void;
   detailsBack: () => void;
   restoreDetails: () => void;
@@ -33,6 +39,7 @@ export function useAppNavigation(): AppNavigation {
   const getActiveProvider = useAtomCallback((get) => get(activeProviderAtom));
   const setSelectedAnime = useSetAtom(selectedAnimeAtom);
   const setPendingGenre = useSetAtom(pendingCatalogGenreAtom);
+  const setCatalogSnapshots = useSetAtom(catalogSnapshotsAtom);
 
   const stateOf = useCallback((): HistoryState => {
     return router.state.location.state ?? {};
@@ -93,15 +100,22 @@ export function useAppNavigation(): AppNavigation {
   }, [getActiveProvider, getSelectedAnime, router]);
 
   const navigateToCatalog = useCallback(
-    (genre?: string) => {
+    ({ genre, search }: { genre?: string; search?: string } = {}) => {
       if (genre) setPendingGenre(genre);
+      if (search !== undefined) {
+        const provider = getActiveProvider();
+        setCatalogSnapshots((previous) => {
+          const { filters } = readCatalogSnapshot(previous, provider);
+          return writeCatalogSnapshot(previous, provider, { filters: { ...filters, search }, searchInput: search });
+        });
+      }
       const from = fromFor('catalog', 'details', 'settings');
       // Sobre el propio catálogo se reemplaza la entrada: Ctrl+F reenfoca sin
       // ensuciar el historial con visitas repetidas.
       const replace = viewIdFromPath(router.state.location.pathname) === 'catalog';
       void router.navigate({ to: '/catalog', replace, state: { from, focusSearch: true } });
     },
-    [fromFor, router, setPendingGenre],
+    [fromFor, getActiveProvider, router, setCatalogSnapshots, setPendingGenre],
   );
 
   const setSettingsTab = useCallback(
