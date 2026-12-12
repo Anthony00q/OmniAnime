@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.3.9] - 2026-12-12
+
+### Catálogo
+
+- **Horarios** muestra las horas en una columna junto a la agenda y destaca la próxima emisión. Los estados aparecen debajo de cada título y las portadas se ajustan al ancho disponible.
+- La agenda muestra la fecha y el total de emisiones del día seleccionado. El botón **Actualizar programación** queda junto al título de la vista.
+- Al redimensionar la ventana en catálogos con muchos resultados, la cuadrícula conserva la posición de lectura aunque cambie el número de columnas.
+- En **Inicio** y Catálogo, las portadas aparecen completas cuando terminan de cargar, sin mostrarse por franjas.
+- En AnimeAV1, la ficha recupera el título desde el enlace al anime aunque el identificador contenga caracteres especiales.
+
 ## [1.3.8] - 2026-12-08
 
 ### Catálogo
