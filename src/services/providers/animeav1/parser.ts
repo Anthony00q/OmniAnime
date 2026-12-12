@@ -172,7 +172,12 @@ function resolveDetailsTitle($: ReturnType<typeof cheerio.load>, mediaTitle: str
     $('article h1').first().text().trim() || $('main h1').first().text().trim() || $('h1').first().text().trim();
   if (h1 && !isEpisodeHeading(h1)) return h1;
   // En página de episodio el h1 es "Episodio N": usa el enlace a la ficha.
-  const backLink = $(`a[href="/media/${slug}"]`).first().text().trim();
+  const href = `/media/${slug}`;
+  const backLink = $('a[href^="/media/"]')
+    .filter((_, link) => $(link).attr('href') === href)
+    .first()
+    .text()
+    .trim();
   if (backLink && !isEpisodeHeading(backLink)) return backLink;
   return humanizeSlug(slug) || slug;
 }
