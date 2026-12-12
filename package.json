@@ -70,7 +70,7 @@
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.2",
-    "electron": "^44.11.6",
+    "electron": "^44.12.2",
     "electron-builder": "^26.18.0",
     "eslint": "^9.39.5",
     "eslint-plugin-react": "^7.37.5",
@@ -80,8 +80,8 @@
     "ts-node": "^10.9.2",
     "tsconfig-paths": "^4.2.0",
     "typescript": "^5.9.3",
-    "vite": "npm:@voidzero-dev/vite-plus-core@1.3.0",
-    "vite-plus": "1.3.0"
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.2000",
+    "vite-plus": "1.10.0"
   },
   "dependencies": {
     "@fontsource/archivo-narrow": "^5.3.0",
@@ -99,7 +99,7 @@
     "@tanstack/react-router": "^1.170.46",
     "animejs": "^4.5.0",
     "anitomy": "^0.0.35",
-    "axios": "^1.21.1",
+    "axios": "^1.22.0",
     "better-sqlite3": "^13.0.3",
     "cheerio": "^1.2.0",
     "clsx": "^2.1.1",
@@ -116,8 +116,8 @@
     "virtua": "^0.51.3"
   },
   "overrides": {
-    "vite": "npm:@voidzero-dev/vite-plus-core@1.3.0",
-    "vitest": "5.0.5",
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.2000",
+    "vitest": "5.1.2",
     "@electron/get@^3.0.0": {
       "global-agent": "4.1.3"
     }
