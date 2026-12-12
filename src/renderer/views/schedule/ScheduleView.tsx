@@ -1,4 +1,5 @@
-import { CalendarDays, RefreshCcw } from 'lucide-react';
+import { CalendarDays, Clock3, RefreshCcw } from 'lucide-react';
+import clsx from 'clsx';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAtomValue } from 'jotai';
@@ -29,6 +30,7 @@ import { ScheduleSkeleton } from '@/renderer/components/anime/PosterGridSkeleton
 import { ScheduleAgendaRow } from '@/renderer/views/schedule/components/ScheduleAgendaRow';
 import { WeekRail } from '@/renderer/views/schedule/components/WeekRail';
 import { AppTooltip } from '@/renderer/components/ui/AppTooltip';
+import './schedule.css';
 
 const scheduleStaggerMemory = { snapshot: null };
 
@@ -37,9 +39,16 @@ function ScheduleNowMarker({ nowMs }: { nowMs: number }) {
   const now = new Date(nowMs);
   const clock = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
   return (
-    <div className="flex items-center gap-2 py-2" role="separator" aria-label={`Hora actual ${clock}`}>
-      <span className="text-[11px] font-semibold uppercase tracking-[0.09em] text-primary">Ahora</span>
-      <span className="text-[13px] font-medium tabular-nums text-primary">{clock}</span>
+    <div
+      className="flex items-center gap-1.5 py-2.5 text-xs font-semibold text-primary"
+      role="separator"
+      aria-label={`Hora actual ${clock}`}
+    >
+      <Clock3 className="size-3.5" aria-hidden="true" />
+      <span>Ahora</span>
+      <time dateTime={clock} className="tabular-nums">
+        {clock}
+      </time>
       <span aria-hidden="true" className="h-px flex-1 bg-primary/30" />
     </div>
   );
@@ -118,31 +127,65 @@ export function ScheduleView({ isActive }: { isActive?: boolean }) {
   const checkConnectivity = !isLoading && isEmpty && (!notice.failure || notice.failure.kind === 'connection');
   const { data: isOnline, isLoading: isCheckingConnectivity } = useConnectivityStatus(checkConnectivity);
   const showOfflineEmpty = checkConnectivity && shouldShowOfflineEmpty(entries.length, isOnline);
+  const showLoading = isLoading || (checkConnectivity && isCheckingConnectivity);
+  const dayCount = dayEntries.length;
 
   return (
-    <div className="empty-state-page flex flex-col h-full">
-      <PageHeader align="center" title="Horarios" description={`Programación semanal de ${providerName}`} />
+    <div className="schedule-view empty-state-page flex flex-col h-full">
+      <PageHeader
+        className="schedule-header"
+        title="Horarios"
+        description={`Programación semanal de ${providerName}`}
+        actions={
+          showLoading ? (
+            <div aria-hidden="true" className="size-11 animate-pulse rounded-lg bg-secondary/40" />
+          ) : !isEmpty ? (
+            <AppTooltip content="Actualizar programación">
+              <span className="inline-flex">
+                <button
+                  type="button"
+                  aria-label="Actualizar programación"
+                  aria-busy={refreshBusy}
+                  disabled={refreshBusy || providerId !== dataProvider || notice.retrySeconds > 0}
+                  onClick={async () => {
+                    try {
+                      await runRefresh(refresh);
+                    } catch (error) {
+                      const failure = readProviderFailure(error);
+                      if (failure?.retryAt) return;
+                      toast.error(
+                        failure
+                          ? providerFailureCopy(failure).title
+                          : 'No se pudo actualizar la programación. Inténtalo de nuevo.',
+                        { id: 'schedule-refresh' },
+                      );
+                    }
+                  }}
+                  className="inline-flex size-11 items-center justify-center rounded-lg border border-border bg-surface text-muted-foreground transition-colors hover:bg-secondary/50 hover:text-foreground disabled:cursor-default disabled:opacity-50"
+                >
+                  <RefreshCcw ref={refreshIconRef} className="size-4" aria-hidden="true" />
+                </button>
+              </span>
+            </AppTooltip>
+          ) : null
+        }
+      />
 
       <div
         data-view-scroller
         className="empty-state-scroller relative z-0 min-h-0 flex-1 overflow-y-auto px-4 pb-12 sm:px-8 [scrollbar-gutter:stable]"
       >
-        {isLoading || (checkConnectivity && isCheckingConnectivity) ? (
-          <>
-            {/* Espejo de la barra semanal: el skeleton arranca donde va el contenido real. */}
-            <div
-              aria-hidden="true"
-              className="-mx-4 flex min-h-[64px] flex-wrap items-center gap-x-4 gap-y-2 bg-background px-4 pb-4 pt-4 sm:-mx-8 sm:px-8"
-            >
-              <div className="min-w-0 flex-1 overflow-x-auto">
-                <div className="min-w-[500px] rounded-full border border-border/70 p-1">
-                  <div className="h-8 animate-pulse rounded-full bg-secondary/40" />
-                </div>
+        {showLoading ? (
+          <div className="schedule-content">
+            <div aria-hidden="true" className="overflow-x-auto bg-background pb-2">
+              <div className="schedule-week">
+                {WEEKDAY_LABELS.map((day) => (
+                  <div key={day} className="h-11 animate-pulse rounded-lg bg-secondary/40" />
+                ))}
               </div>
-              <div className="h-8 w-8 shrink-0" />
             </div>
             <ScheduleSkeleton count={7} />
-          </>
+          </div>
         ) : showOfflineEmpty ? (
           <EmptyState
             variant="page"
@@ -174,47 +217,15 @@ export function ScheduleView({ isActive }: { isActive?: boolean }) {
             onSecondaryAction={() => refetch()}
           />
         ) : (
-          <>
-            <div className="sticky top-0 z-20 -mx-4 flex min-h-[64px] flex-wrap items-center gap-x-4 gap-y-2 bg-background px-4 pb-4 pt-4 sm:-mx-8 sm:px-8">
-              <div className="min-w-0 flex-1 overflow-x-auto">
-                <WeekRail
-                  className="min-w-[500px]"
-                  dates={dates}
-                  counts={counts}
-                  selectedDay={selectedDay}
-                  todayDay={todayDay}
-                  onSelect={setSelectedDay}
-                />
-              </div>
-              <AppTooltip content="Actualizar programación">
-                <span className="ml-auto inline-flex shrink-0">
-                  <button
-                    type="button"
-                    aria-label="Actualizar programación"
-                    aria-busy={refreshBusy}
-                    disabled={refreshBusy || providerId !== dataProvider || notice.retrySeconds > 0}
-                    onClick={async () => {
-                      try {
-                        await runRefresh(refresh);
-                      } catch (error) {
-                        const failure = readProviderFailure(error);
-                        if (failure?.retryAt) return;
-                        toast.error(
-                          failure
-                            ? providerFailureCopy(failure).title
-                            : 'No se pudo actualizar la programación. Inténtalo de nuevo.',
-                          {
-                            id: 'schedule-refresh',
-                          },
-                        );
-                      }
-                    }}
-                    className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors after:absolute after:-inset-1.5 hover:bg-secondary/50 hover:text-foreground disabled:cursor-default disabled:opacity-50"
-                  >
-                    <RefreshCcw ref={refreshIconRef} className="h-4 w-4" aria-hidden="true" />
-                  </button>
-                </span>
-              </AppTooltip>
+          <div className="schedule-content">
+            <div className="sticky top-0 z-20 overflow-x-auto bg-background pb-2">
+              <WeekRail
+                dates={dates}
+                counts={counts}
+                selectedDay={selectedDay}
+                todayDay={todayDay}
+                onSelect={setSelectedDay}
+              />
             </div>
             {(notice.retrySeconds > 0 || (isError && notice.failure)) && (
               <ErrorState
@@ -233,41 +244,62 @@ export function ScheduleView({ isActive }: { isActive?: boolean }) {
                 description={`No hay emisiones para ${WEEKDAY_LABELS[selectedDay - 1].toLowerCase()}. Selecciona otro día para consultar su programación.`}
               />
             ) : (
-              <ul ref={scheduleRef}>
-                {groups.map((group, idx) => (
-                  <li key={group.time ?? 'sin-hora'}>
-                    {idx === nowIndex && <ScheduleNowMarker nowMs={nowMs} />}
-                    <div className="flex items-baseline gap-3 pb-1 pt-5">
-                      {group.time ? (
-                        <h3 className="font-sans text-[16px] font-semibold tabular-nums text-foreground">
-                          {group.time}
-                        </h3>
-                      ) : (
-                        <h3 className="font-sans text-[11px] font-semibold uppercase tracking-[0.09em] text-text-tertiary">
-                          Sin hora publicada
-                        </h3>
-                      )}
-                      <span aria-hidden="true" className="h-px flex-1 self-center bg-border/40" />
-                    </div>
-                    <ul>
-                      {group.entries.map((entry, index) => (
-                        <li key={entry.slug} className="schedule-row border-b border-border/40 last:border-0">
-                          <ScheduleAgendaRow
-                            entry={entry}
-                            nowMs={nowMs}
-                            onSelect={handleSelectAnime}
-                            isNext={entry.slug === nextSlug}
-                            timeInHeading={Boolean(group.time)}
-                            priority={idx === 0 && index < 2}
-                          />
-                        </li>
-                      ))}
-                    </ul>
-                  </li>
-                ))}
-              </ul>
+              <>
+                <div className="schedule-day-heading">
+                  <h2 className="font-sans text-[15px] font-semibold tracking-normal [word-spacing:2px]">
+                    {`${WEEKDAY_LABELS[selectedDay - 1]}\u00a0${dates[selectedDay - 1].getDate()}`}
+                  </h2>
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    {dayCount} {dayCount === 1 ? 'emisión' : 'emisiones'}
+                  </span>
+                </div>
+                <ul ref={scheduleRef} className="pt-1">
+                  {groups.map((group, idx) => {
+                    const containsNext = group.entries.some((entry) => entry.slug === nextSlug);
+                    return (
+                      <li key={group.time ?? 'sin-hora'}>
+                        {idx === nowIndex && <ScheduleNowMarker nowMs={nowMs} />}
+                        <div
+                          className={clsx(
+                            'schedule-slot',
+                            group.time ? 'schedule-slot-timed' : 'mt-3 border-t border-border pt-2',
+                          )}
+                        >
+                          {group.time ? (
+                            <h3
+                              className={clsx(
+                                'schedule-time font-sans text-[13px] font-semibold tabular-nums',
+                                containsNext ? 'schedule-time-next text-foreground' : 'text-muted-foreground',
+                              )}
+                            >
+                              {group.time}
+                            </h3>
+                          ) : (
+                            <h3 className="col-span-2 font-sans text-xs font-semibold text-muted-foreground">
+                              Sin hora publicada
+                            </h3>
+                          )}
+                          <ul className="schedule-slot-rows">
+                            {group.entries.map((entry, index) => (
+                              <li key={entry.slug} className="schedule-row border-b border-border/60 last:border-0">
+                                <ScheduleAgendaRow
+                                  entry={entry}
+                                  nowMs={nowMs}
+                                  onSelect={handleSelectAnime}
+                                  isNext={entry.slug === nextSlug}
+                                  priority={idx === 0 && index < 2}
+                                />
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </>
             )}
-          </>
+          </div>
         )}
       </div>
     </div>

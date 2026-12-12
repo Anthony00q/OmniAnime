@@ -525,11 +525,6 @@ html[dir='ltr'] {
   }
 }
 
-.schedule-row {
-  content-visibility: auto;
-  contain-intrinsic-size: 0 128px;
-}
-
 .motion-origin-popper {
   transform-origin: var(--radix-select-content-transform-origin);
 }

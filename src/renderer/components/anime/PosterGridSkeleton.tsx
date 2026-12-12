@@ -86,23 +86,30 @@ export function QueueSkeleton({ count = 3 }: { count?: number }) {
 
 export function ScheduleSkeleton({ count = 7 }: { count?: number }) {
   return (
-    <ul className="pt-2" role="status" aria-label="Cargando horario" aria-busy="true">
-      {Array.from({ length: count }).map((_, idx) => (
-        <li key={idx} aria-hidden="true">
-          <div className="flex items-baseline gap-3 pb-1 pt-5">
-            <div className="h-4 w-12 animate-pulse rounded bg-secondary/50" />
-            <div className="h-px flex-1 self-center bg-secondary/30" />
-          </div>
-          <div className="schedule-row flex items-center gap-4 border-b border-border/40 px-2 py-4">
-            <div className="h-[96px] w-[64px] shrink-0 animate-pulse rounded bg-secondary/40" />
-            <div className="min-w-0 flex-1">
-              <div className="h-4 w-2/3 animate-pulse rounded bg-secondary/60" />
+    <div role="status" aria-label="Cargando horario" aria-busy="true">
+      <div className="schedule-day-heading" aria-hidden="true">
+        <div className="h-4 w-20 animate-pulse self-center rounded bg-secondary/50" />
+        <div className="h-3 w-16 animate-pulse self-center rounded bg-secondary/30" />
+      </div>
+      <ul className="pt-1" aria-hidden="true">
+        {Array.from({ length: count }).map((_, idx) => (
+          <li key={idx} className="schedule-slot schedule-slot-timed">
+            <div className="schedule-time">
+              <div className="mt-1 h-3 w-8 animate-pulse rounded bg-secondary/50" />
             </div>
-            <div className="h-7 w-32 shrink-0 animate-pulse rounded-full bg-secondary/40" />
-          </div>
-        </li>
-      ))}
-    </ul>
+            <div className="schedule-slot-rows schedule-row">
+              <div className="schedule-entry">
+                <div className="schedule-poster animate-pulse rounded bg-secondary/40" />
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <div className="h-4 w-2/3 max-w-72 animate-pulse rounded bg-secondary/60" />
+                  <div className="h-3 w-16 animate-pulse rounded bg-secondary/30" />
+                </div>
+              </div>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
