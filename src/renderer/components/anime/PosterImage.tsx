@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ImageOff } from 'lucide-react';
 import clsx from 'clsx';
+import { usePosterReveal } from '@/renderer/utils/motion/usePosterReveal';
 import { usePosterWindow } from './usePosterWindow';
 
 interface PosterImageProps {
@@ -10,6 +11,7 @@ interface PosterImageProps {
   className?: string;
   priority?: boolean;
   nearViewport?: boolean;
+  reveal?: 'instant' | 'fade';
   draggable?: boolean;
   onError?: () => void;
   onLoad?: () => void;
@@ -22,6 +24,7 @@ export function PosterImage({
   className,
   priority = false,
   nearViewport = false,
+  reveal,
   draggable = false,
   onError,
   onLoad,
@@ -30,6 +33,7 @@ export function PosterImage({
   const normalizedSrc = typeof src === 'string' ? src.trim() : '';
   const hasSource = normalizedSrc.length > 0;
   const { ref, waiting } = usePosterWindow(nearViewport && !priority && hasSource && !hasError, priority);
+  const presentation = usePosterReveal(reveal);
 
   useEffect(() => {
     setHasError(false);
@@ -59,6 +63,8 @@ export function PosterImage({
 
   return (
     <img
+      ref={presentation.ref}
+      data-poster-reveal={presentation.state}
       src={normalizedSrc}
       alt={alt}
       loading={priority || nearViewport ? 'eager' : 'lazy'}

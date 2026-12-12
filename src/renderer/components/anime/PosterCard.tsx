@@ -1,4 +1,4 @@
-import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react';
+import type { ComponentProps, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import clsx from 'clsx';
 import { PosterImage } from './PosterImage';
 
@@ -16,6 +16,7 @@ interface PosterCardProps {
   describedBy?: string;
   priority?: boolean;
   nearViewport?: boolean;
+  imageReveal?: ComponentProps<typeof PosterImage>['reveal'];
   ariaLabel?: string;
   progress?: number;
   onClick: () => void;
@@ -36,6 +37,7 @@ export function PosterCard({
   describedBy,
   priority = false,
   nearViewport = false,
+  imageReveal,
   ariaLabel,
   progress,
   onClick,
@@ -64,11 +66,13 @@ export function PosterCard({
     >
       <div className="poster-card-image absolute inset-0 overflow-hidden">
         <PosterImage
+          key={imageReveal && typeof poster === 'string' ? poster.trim() : undefined}
           src={poster}
           alt={title}
           fallbackLabel={fallbackLabel}
           priority={priority}
           nearViewport={nearViewport}
+          reveal={imageReveal}
           className="absolute inset-0 h-full w-full object-cover"
         />
       </div>

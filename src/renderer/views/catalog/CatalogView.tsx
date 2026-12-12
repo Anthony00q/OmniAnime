@@ -31,7 +31,15 @@ import { VirtualCatalogGrid } from './components/VirtualCatalogGrid';
 
 const catalogStaggerMemory = { snapshot: null };
 
-const CatalogPosterItem = memo(function CatalogPosterItem({ item, priority }: { item: any; priority: boolean }) {
+const CatalogPosterItem = memo(function CatalogPosterItem({
+  item,
+  priority,
+  virtual = false,
+}: {
+  item: any;
+  priority: boolean;
+  virtual?: boolean;
+}) {
   const { openAnime } = useAppNavigation();
   const queryClient = useQueryClient();
   // Sin suscripción al átomo: cada item se re-renderizaría con cada cambio de proveedor.
@@ -43,6 +51,7 @@ const CatalogPosterItem = memo(function CatalogPosterItem({ item, priority }: { 
       poster={item.poster}
       priority={priority}
       nearViewport
+      imageReveal={virtual ? 'instant' : 'fade'}
       badge={
         <>
           {item.category && (
@@ -583,7 +592,7 @@ export function CatalogView() {
                 items={items}
                 scrollRef={scrollerRef}
                 getKey={getCatalogResultKey}
-                renderItem={(item, index) => <CatalogPosterItem item={item} priority={index < 6} />}
+                renderItem={(item, index) => <CatalogPosterItem item={item} priority={index < 6} virtual />}
               />
             ) : (
               <PosterGrid ref={gridRef}>

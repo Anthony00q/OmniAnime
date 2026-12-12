@@ -405,6 +405,18 @@ html[dir='ltr'] {
   transition: transform var(--duration-motion-base) var(--ease-out);
 }
 
+.poster-card-image > img[data-poster-reveal='pending'] {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .poster-card-image > img[data-poster-reveal='fading'] {
+    transition:
+      transform var(--duration-motion-base) var(--ease-out),
+      opacity var(--duration-motion-base) var(--ease-out);
+  }
+}
+
 .poster-card-image > [role='img'] {
   padding-bottom: 92px;
 }
