@@ -691,7 +691,10 @@ export class SlotScheduler {
                 logId,
                 update,
               ),
-            (server) => episodeServer.set(episode, server),
+            (server) => {
+              if (server === 'HLS' || episodeServer.get(episode) === 'HLS') episodeSpeed.delete(episode);
+              episodeServer.set(episode, server);
+            },
             this.createAttemptPort(item, episode, dest, episodeAbort),
           );
           if (episodeAbort.signal.aborted || this.pause.isCancelled(item.id)) {

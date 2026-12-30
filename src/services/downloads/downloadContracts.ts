@@ -13,6 +13,7 @@ export interface EngineProgress {
   fraction01: number;
   phase?: 'downloading' | 'assembling';
   loadedBytes?: number;
+  speedBps?: number;
 }
 
 export interface DownloadContext {

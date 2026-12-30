@@ -1,6 +1,5 @@
 import { spawn } from 'child_process';
 import * as fsp from 'fs/promises';
-import { terminateChildProcessTree } from '../../utils/processUtils';
 
 const REMUX_TIMEOUT_MS = 120_000;
 const STDERR_TAIL = 4000;
@@ -37,26 +36,21 @@ export async function remuxPartsViaConcatProtocol(
   const names = options?.cwd ? partPaths.map((part) => part.split(/[\\/]/).pop() as string) : partPaths;
   const inputUrl = buildConcatProtocolUrl(names);
   await new Promise<void>((resolve, reject) => {
-    let settled = false;
-    let timer: NodeJS.Timeout | null = null;
     let stdoutTail = '';
-    const finish = (err: Error | null) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      signal?.removeEventListener('abort', onAbort);
-      if (err) {
-        fsp.rm(outPath, { force: true }).catch(() => undefined);
-        reject(err);
-      } else {
-        resolve();
-      }
-    };
+    let lastProgressUs = 0;
+    let failure: Error | undefined;
     const child = spawn(
       ffmpegPath,
-      ['-y', '-v', 'error', '-i', inputUrl, '-c', 'copy', '-progress', 'pipe:1', outPath],
+      ['-y', '-v', 'error', '-xerror', '-i', inputUrl, '-c', 'copy', '-progress', 'pipe:1', outPath],
       { windowsHide: true, ...(options?.cwd ? { cwd: options.cwd } : {}) },
     );
+    const stop = (error: Error) => {
+      failure ??= error;
+      child.kill('SIGKILL');
+    };
+    const onAbort = () => stop(new Error('remux abortado'));
+    const timer = setTimeout(() => stop(new Error('remux agotó el tiempo de espera sin avanzar')), REMUX_TIMEOUT_MS);
+    signal?.addEventListener('abort', onAbort, { once: true });
     let stderr = '';
     child.stderr?.on('data', (data: Buffer) => {
       if (stderr.length < STDERR_TAIL) stderr += data.toString().slice(0, STDERR_TAIL - stderr.length);
@@ -68,27 +62,40 @@ export async function remuxPartsViaConcatProtocol(
         const lines = stdoutTail.split('\n');
         stdoutTail = lines.pop() ?? '';
         for (const line of lines) {
-          const match = line.match(/^out_time_ms=(-?\d+)/);
-          if (match) onRemuxProgress?.(Number(match[1]));
+          const match = line.match(/^out_time_us=(\d+)/);
+          if (!match || failure) continue;
+          const progressUs = Number(match[1]);
+          if (!(progressUs > lastProgressUs)) continue;
+          lastProgressUs = progressUs;
+          timer.refresh();
+          onRemuxProgress?.(progressUs / 1000);
         }
       } catch {
         /* progreso best-effort */
       }
     });
-    const onAbort = () => {
-      terminateChildProcessTree(child);
-      finish(new Error('remux abortado'));
-    };
-    signal?.addEventListener('abort', onAbort);
-    timer = setTimeout(() => {
-      terminateChildProcessTree(child);
-      finish(new Error('remux agotó el tiempo de espera'));
-    }, REMUX_TIMEOUT_MS);
-    child.on('error', (err) => finish(new Error(`no se pudo ejecutar ffmpeg: ${err.message}`)));
-    child.on('close', (code) => {
-      if (code === 0 && !signal?.aborted) finish(null);
-      else if (signal?.aborted) finish(new Error('remux abortado'));
-      else finish(new Error(`ffmpeg remux falló (código ${code ?? 'desconocido'}): ${stderr.trim().slice(0, 300)}`));
+    child.on('error', (err) => {
+      failure ??= new Error(`no se pudo ejecutar ffmpeg: ${err.message}`);
     });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      if (!failure && code === 0 && !signal?.aborted) {
+        resolve();
+        return;
+      }
+      const error =
+        failure ??
+        new Error(
+          signal?.aborted
+            ? 'remux abortado'
+            : `ffmpeg remux falló (código ${code ?? 'desconocido'}): ${stderr.trim().slice(0, 300)}`,
+        );
+      void fsp
+        .rm(outPath, { force: true })
+        .catch(() => undefined)
+        .then(() => reject(error));
+    });
+    if (signal?.aborted) onAbort();
   });
 }

@@ -172,6 +172,7 @@ export class HlsDownloadEngine implements DownloadEngine {
           fraction01: hlsProgress.fraction01,
           phase: hlsProgress.phase,
           ...(hlsProgress.loadedBytes !== undefined ? { loadedBytes: hlsProgress.loadedBytes } : {}),
+          ...(hlsProgress.speedBps !== undefined ? { speedBps: hlsProgress.speedBps } : {}),
         });
       },
     });

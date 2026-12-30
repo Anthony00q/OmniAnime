@@ -5,6 +5,7 @@ export interface HlsMediaPlaylist {
   mapUri: string | null;
   endlist: boolean;
   keyMethod: string | null;
+  canAppendFragments: boolean;
 }
 
 export function parseMasterPlaylist(text: string, baseUrl: string): string | null {
@@ -46,6 +47,7 @@ export function parseMediaPlaylist(text: string, baseUrl: string): HlsMediaPlayl
   let mapUri: string | null = null;
   let endlist = false;
   let keyMethod: string | null = null;
+  let canAppendFragments = true;
   for (const raw of String(text || '').split('\n')) {
     const line = raw.trim();
     if (!line) continue;
@@ -56,14 +58,18 @@ export function parseMediaPlaylist(text: string, baseUrl: string): HlsMediaPlayl
       continue;
     }
     if (line.startsWith('#EXT-X-MAP:')) {
+      if (mapUri || segments.length > 0 || /(?:^|,)\s*BYTERANGE\s*=/.test(line.slice('#EXT-X-MAP:'.length))) {
+        canAppendFragments = false;
+      }
       const match = line.match(/URI="([^"]+)"/);
       if (match) {
         try {
           mapUri = new URL(match[1], baseUrl).toString();
         } catch {
           mapUri = null;
+          canAppendFragments = false;
         }
-      }
+      } else canAppendFragments = false;
       continue;
     }
     if (line.startsWith('#EXT-X-ENDLIST')) {
@@ -72,18 +78,28 @@ export function parseMediaPlaylist(text: string, baseUrl: string): HlsMediaPlayl
     }
     if (line.startsWith('#EXT-X-KEY:')) {
       const match = line.match(/METHOD=([^,]+)/);
-      keyMethod = match ? match[1].trim() : 'UNKNOWN';
+      keyMethod ??= match ? match[1].trim() : 'UNKNOWN';
       continue;
+    }
+    if (/^#EXT-X-(?:BYTERANGE|DISCONTINUITY|GAP|I-FRAMES-ONLY|SKIP|PART|PRELOAD-HINT)(?::|$)/.test(line)) {
+      canAppendFragments = false;
     }
     if (line.startsWith('#')) continue;
     try {
       segments.push(new URL(line, baseUrl).toString());
       segmentDurationsMs.push(pendingDurationMs);
     } catch {
-      continue;
+      canAppendFragments = false;
     } finally {
       pendingDurationMs = 0;
     }
   }
-  return { segments, segmentDurationsMs, mapUri, endlist, keyMethod };
+  return {
+    segments,
+    segmentDurationsMs,
+    mapUri,
+    endlist,
+    keyMethod,
+    canAppendFragments: canAppendFragments && mapUri !== null,
+  };
 }

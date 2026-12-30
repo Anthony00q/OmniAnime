@@ -40,6 +40,7 @@ import {
 } from '../persistence/ServerStatsStore';
 import { updateSpeedWindow, type SpeedWindow } from '../../utils/downloads/speedMeter';
 import { createDefaultDownloadEngines, findDownloadEngine } from './downloadEngines';
+import { hlsCacheFiles, isHlsCacheArtifact } from '../hls/HlsCacheFiles';
 import type { Mp4UploadResolveFn } from './Mp4UploadResolver';
 import { noopScopedLogger, type ScopedLogger } from '../logging/AppLogger';
 
@@ -142,12 +143,6 @@ export class EpisodeDownloadAttemptService {
     return [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
   }
 
-  private isHlsArtifact(name: string, prefix: string): boolean {
-    if (!name.startsWith(prefix)) return false;
-    const suffix = name.slice(prefix.length);
-    return /^(?:\d{5,}|init)\.part(?:\.downloading)?$/.test(suffix) || suffix === 'mux.mp4';
-  }
-
   private async snapshotCancellationArtifacts(dest: string): Promise<Map<string, string>> {
     const folder = path.dirname(dest);
     const cacheDir = path.join(folder, '.cache');
@@ -161,7 +156,7 @@ export class EpisodeDownloadAttemptService {
           ),
         );
         for (const name of await fsp.readdir(cacheDir)) {
-          if (exact.has(name) || this.isHlsArtifact(name, art.hlsPrefix)) {
+          if (exact.has(name) || isHlsCacheArtifact(name, art.hlsPrefix)) {
             candidates.push(path.join(cacheDir, name));
           }
         }
@@ -399,14 +394,15 @@ export class EpisodeDownloadAttemptService {
     hlsPrefix: string;
   } {
     const mega = megaResumeFiles(cacheDir, baseName);
+    const hls = hlsCacheFiles(cacheDir, baseName);
     return {
       directPartial: path.join(cacheDir, baseName),
       legacyPart: path.join(cacheDir, `${baseName}.part`),
       directSidecar: path.join(cacheDir, `${baseName}.direct.json`),
       megaPartial: mega.partial,
       megaSidecar: mega.sidecar,
-      hlsSidecar: path.join(cacheDir, `${baseName}.hls.json`),
-      hlsPrefix: `${baseName}.hls-`,
+      hlsSidecar: hls.manifest,
+      hlsPrefix: hls.prefix,
     };
   }
 
@@ -437,7 +433,7 @@ export class EpisodeDownloadAttemptService {
       const names = await fsp.readdir(cacheDir);
       await Promise.all(
         names
-          .filter((name) => this.isHlsArtifact(name, hlsPrefix))
+          .filter((name) => isHlsCacheArtifact(name, hlsPrefix))
           .map((name) => fsp.rm(path.join(cacheDir, name), { force: true }).catch(() => undefined)),
       );
     } catch {
@@ -854,7 +850,9 @@ export class EpisodeDownloadAttemptService {
     const pct = Math.round(engineProgress.fraction01 * 100);
     const changed = pct !== state.lastPct;
     let speedPart: { speedBps: number; at: number } | null = null;
-    if (engineProgress.phase !== 'assembling' && engineProgress.loadedBytes !== undefined) {
+    if (engineProgress.phase !== 'assembling' && engineProgress.speedBps !== undefined) {
+      speedPart = { speedBps: engineProgress.speedBps, at: Date.now() };
+    } else if (engineProgress.phase !== 'assembling' && engineProgress.loadedBytes !== undefined) {
       const now = Date.now();
       const res = updateSpeedWindow(state.speedWindow, engineProgress.loadedBytes, now);
       state.speedWindow = res.window;
@@ -919,7 +917,7 @@ export class EpisodeDownloadAttemptService {
       const names = await fsp.readdir(cacheDir);
       await Promise.all(
         names
-          .filter((name) => this.isHlsArtifact(name, art.hlsPrefix))
+          .filter((name) => isHlsCacheArtifact(name, art.hlsPrefix))
           .map((name) => fsp.rm(path.join(cacheDir, name), { force: true }).catch(() => undefined)),
       );
     } catch {
@@ -970,7 +968,7 @@ export class EpisodeDownloadAttemptService {
       const names = await fsp.readdir(cacheDir);
       await Promise.all(
         names
-          .filter((name) => this.isHlsArtifact(name, art.hlsPrefix))
+          .filter((name) => isHlsCacheArtifact(name, art.hlsPrefix))
           .map((name) => fsp.rm(path.join(cacheDir, name), { force: true }).catch(() => undefined)),
       );
     } catch (error) {
