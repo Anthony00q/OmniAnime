@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.4.0] - 2026-12-30
+
+### Descargas
+
+- En las descargas HLS compatibles, el MP4 se prepara mientras llegan las partes. Si la descarga se interrumpe, puede continuar desde el último punto guardado.
+- El progreso y la velocidad de las descargas HLS se actualizan mientras llegan los datos. El 100 % solo aparece cuando el archivo está disponible en su carpeta de destino.
+- Si una descarga HLS se detiene por falta de espacio, aparece un aviso que indica el motivo.
+
+### Interfaz
+
+- Al hacer clic derecho sobre texto seleccionado en un campo editable, la selección se conserva para poder copiarla desde el menú contextual.
+
 ## [1.3.9] - 2026-12-12
 
 ### Catálogo
