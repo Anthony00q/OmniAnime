@@ -118,10 +118,11 @@ export default function App() {
 
   useEffect(() => {
     const handleMouseDown = (e: MouseEvent) => {
-      const target = e.target as HTMLElement;
-      if (!target.closest('.select-text')) {
-        window.getSelection()?.removeAllRanges();
-      }
+      const target = e.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest('input, textarea, .select-text')) return;
+      if (target instanceof HTMLElement && target.isContentEditable) return;
+      window.getSelection()?.removeAllRanges();
     };
     window.addEventListener('mousedown', handleMouseDown);
 
