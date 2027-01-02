@@ -5,6 +5,12 @@ export const YOUTUBE_EMBED_REFERER = `${YOUTUBE_EMBED_APP_ORIGIN}/`;
 
 export type WindowCloseAction = 'allow' | 'hide' | 'confirm-downloads';
 
+export function isDownloadResultsPage(url: string): boolean {
+  const hash = URL.parse(url)?.hash;
+  const path = hash?.slice(1).split(/[?#]/, 1)[0].replace(/\/+$/, '');
+  return path === '/downloader' || path === '/history';
+}
+
 export function resolveWindowCloseAction(
   isQuitting: boolean,
   minimizeToTray: boolean,

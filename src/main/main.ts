@@ -33,7 +33,7 @@ import { LibraryAssetService } from '../services/library/LibraryAssetService';
 import { LibraryFileService } from '../services/library/LibraryFileService';
 import { LibraryPreloadService } from '../services/library/LibraryPreloadService';
 import { LibraryMetadataService } from '../services/library/LibraryMetadataService';
-import { QueueStore } from '../services/persistence/QueueStore';
+import { QueueStore, type ActiveEpisodeProgress } from '../services/persistence/QueueStore';
 import { PausedProgressStore, applyStoredSnapshot } from '../services/persistence/PausedProgressStore';
 import { AppUpdateService } from '../services/update/AppUpdateService';
 import { ServerStatsStore } from '../services/persistence/ServerStatsStore';
@@ -487,18 +487,18 @@ function flushQueueUpdate(): void {
 }
 
 function scheduleQueueUpdate(): void {
+  windowLifecycleService?.updateDownloadTaskbar(downloadQueue);
   queueStore.scheduleUpdate();
 }
 
-function scheduleQueueProgress(
-  item: QueueItem,
-  activeEps?: import('../services/persistence/QueueStore').ActiveEpisodeProgress[],
-): void {
+function scheduleQueueProgress(item: QueueItem, activeEps?: ActiveEpisodeProgress[]): void {
+  windowLifecycleService?.updateDownloadTaskbar(downloadQueue, { id: item.id, activeEps });
   queueStore.scheduleProgress(item, activeEps);
 }
 
 function sendQueueUpdateImmediate(): void {
-  queueStore.flush();
+  windowLifecycleService?.updateDownloadTaskbar(downloadQueue);
+  flushQueueUpdate();
 }
 
 function loadQueue(): void {
@@ -698,6 +698,7 @@ const queueProcessor: DownloadQueueProcessor = new DownloadQueueProcessor({
       } satisfies EpisodeDownloadedEvent);
     }
   },
+  onDownloadResult: (id) => windowLifecycleService?.recordDownloadResult(id),
   sendNotification: sendOSNotification,
   isMainWindowFocused: () => {
     const mainWindow = getMainWindow();

@@ -51,6 +51,7 @@ export interface DownloadQueueProcessorOptions {
   recordEpisodeOutcome?: (summary: EpisodeDownloadSummary) => void;
   sendDownloadStarted: (item: QueueItem, eventId: string) => void;
   sendEpisodeDownloaded: (item: QueueItem, episode: number, success: boolean, eventId: string) => void;
+  onDownloadResult?: (id: string) => void;
   sendNotification: (title: string, body: string, type: DownloadNotificationType, eventId?: string) => void;
   isMainWindowFocused: () => boolean;
   shouldNotifyCompletion: () => boolean;
@@ -298,6 +299,7 @@ export class DownloadQueueProcessor {
             }
             const cancelledCount = cancelledSet.size;
             item.status = item.failedEps.length > 0 ? 'failed' : 'done';
+            if (item.status === 'failed' || completedSet.size > 0) this.options.onDownloadResult?.(item.id);
             this.options.sendStatus(
               item.failedEps.length > 0
                 ? `Cola de "${item.animeTitle}" finalizada con errores`
@@ -366,6 +368,7 @@ export class DownloadQueueProcessor {
           failedItem.status = 'failed';
         }
         failedItem.currentEp = null;
+        if (failedItem.status === 'failed') this.options.onDownloadResult?.(failedItem.id);
         this.options.sendQueueUpdate();
       }
       restartQueueAfterError = this.options.queueStore.items.some((item) => item.status === 'pending');

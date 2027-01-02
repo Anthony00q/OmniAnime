@@ -1,8 +1,15 @@
 import { app, BrowserWindow, Menu, session, Tray } from 'electron';
 import * as fs from 'fs';
 import type { AppSettings } from '../types/settings';
+import type { QueueItem } from '../types/queue';
+import type { QueueProgressDelta } from '../services/persistence/QueueStore';
 import { noopScopedLogger, type ScopedLogger } from '../services/logging/AppLogger';
-import { applyYouTubeEmbedIdentityHeaders, resolveWindowCloseAction } from '../utils/windowUtils';
+import {
+  applyYouTubeEmbedIdentityHeaders,
+  isDownloadResultsPage,
+  resolveWindowCloseAction,
+} from '../utils/windowUtils';
+import { DownloadTaskbarProgress, type TaskbarProgress } from './DownloadTaskbarProgress';
 import { buildTrayMenuTemplate } from './trayMenu';
 import {
   buildToolsStatusText,
@@ -74,6 +81,10 @@ export class WindowLifecycleService {
   private rendererReady = false;
   private startupDataReady: Promise<void> | null = null;
   private lastTrayTooltip: string | null = null;
+  private readonly downloadTaskbarProgress = new DownloadTaskbarProgress();
+  private lastTaskbarProgress?: TaskbarProgress;
+  private readonly unreadDownloadResults = new Set<string>();
+  private lastDownloadBadgeCount = 0;
 
   constructor(private readonly dependencies: WindowLifecycleDependencies) {}
 
@@ -103,6 +114,50 @@ export class WindowLifecycleService {
     if (tooltip === this.lastTrayTooltip) return;
     this.tray.setToolTip(tooltip);
     this.lastTrayTooltip = tooltip;
+  }
+
+  updateDownloadTaskbar(items: readonly QueueItem[], update?: Pick<QueueProgressDelta, 'id' | 'activeEps'>): void {
+    if (process.platform !== 'win32') return;
+    const window = this.getAliveMain();
+    if (!window) return;
+
+    const progress = this.downloadTaskbarProgress.sync(items, update);
+    if (progress.mode === this.lastTaskbarProgress?.mode && progress.value === this.lastTaskbarProgress.value) return;
+    this.lastTaskbarProgress = progress;
+    try {
+      window.setProgressBar(progress.value, { mode: progress.mode });
+    } catch {
+      this.dependencies.logger?.warn('No se pudo actualizar el progreso de la barra de tareas.');
+    }
+  }
+
+  recordDownloadResult(id: string): void {
+    if (process.platform !== 'win32') return;
+    this.unreadDownloadResults.add(id);
+    this.refreshDownloadBadge();
+  }
+
+  private refreshDownloadBadge(reapply = false): void {
+    if (process.platform !== 'win32') return;
+    const window = this.getAliveMain();
+    if (!window) return;
+
+    if (
+      window.isVisible() &&
+      !window.isMinimized() &&
+      window.isFocused() &&
+      isDownloadResultsPage(window.webContents.getURL())
+    ) {
+      this.unreadDownloadResults.clear();
+    }
+
+    const count = this.unreadDownloadResults.size;
+    if (count === this.lastDownloadBadgeCount && (!reapply || count === 0)) return;
+    try {
+      if (app.setBadgeCount(count)) this.lastDownloadBadgeCount = count;
+    } catch {
+      this.dependencies.logger?.warn('No se pudo actualizar el contador de descargas de la barra de tareas.');
+    }
   }
 
   // Solo en show/hide: con el menú abierto lo cerraría.
@@ -448,9 +503,16 @@ export class WindowLifecycleService {
         this.dependencies.sendQueueUpdateImmediate();
       });
       this.mainWindow.on('show', () => {
+        this.lastTaskbarProgress = undefined;
+        this.refreshDownloadBadge(true);
         this.refreshTrayMenu();
         this.dependencies.sendQueueUpdateImmediate();
       });
+      this.mainWindow.on('focus', () => this.refreshDownloadBadge());
+      this.mainWindow.webContents.on('did-navigate-in-page', (_event, _url, isMainFrame) => {
+        if (isMainFrame) this.refreshDownloadBadge();
+      });
+      this.mainWindow.webContents.on('did-finish-load', () => this.refreshDownloadBadge());
       this.mainWindow.on('hide', () => this.refreshTrayMenu());
 
       if (this.dependencies.isPackaged()) {
